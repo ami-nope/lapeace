@@ -209,6 +209,60 @@ async function userSummary(accountId: string): Promise<Response> {
   }
 }
 
+async function userAssignedPeer(accountId: string): Promise<string | Response> {
+  let response: Response;
+  try {
+    response = await accountStoreFetch(
+      `internal/profile?id=${encodeURIComponent(accountId)}`,
+    );
+  } catch {
+    return NextResponse.json({ error: "Account store is unavailable." }, { status: 503 });
+  }
+  if (!response.ok) {
+    return NextResponse.json(
+      { error: "Account is unavailable." },
+      { status: response.status === 404 ? 401 : response.status },
+    );
+  }
+
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    return NextResponse.json(
+      { error: "Account store returned invalid profile data." },
+      { status: 503 },
+    );
+  }
+  if (
+    typeof payload !== "object" ||
+    payload === null ||
+    !("account" in payload) ||
+    typeof payload.account !== "object" ||
+    payload.account === null ||
+    !("status" in payload.account) ||
+    !("peerId" in payload.account)
+  ) {
+    return NextResponse.json(
+      { error: "Account assignment data is invalid." },
+      { status: 503 },
+    );
+  }
+  if (payload.account.status !== "active") {
+    return NextResponse.json({ error: "Account is unavailable." }, { status: 401 });
+  }
+  if (
+    typeof payload.account.peerId !== "string" ||
+    !/^[a-f0-9]{64}$/.test(payload.account.peerId)
+  ) {
+    return NextResponse.json(
+      { error: "Account assignment data is invalid." },
+      { status: 503 },
+    );
+  }
+  return payload.account.peerId;
+}
+
 async function proxy(
   request: Request,
   context: RouteContext,
@@ -226,16 +280,27 @@ async function proxy(
   }
 
   const { segments } = await context.params;
+  let upstreamSegments = segments;
   if (session.role === "user") {
     if (method === "GET" && segments.join("/") === "summary" && session.accountId) {
       return userSummary(session.accountId);
     }
+    if (
+      method === "GET" &&
+      segments.join("/") === "profile/config" &&
+      session.accountId
+    ) {
+      const peerId = await userAssignedPeer(session.accountId);
+      if (peerId instanceof Response) return peerId;
+      upstreamSegments = ["clients", peerId, "config"];
+    } else {
+      return NextResponse.json({ error: "Unknown panel operation." }, { status: 404 });
+    }
+  }
+  if (!isAllowed(method, upstreamSegments)) {
     return NextResponse.json({ error: "Unknown panel operation." }, { status: 404 });
   }
-  if (!isAllowed(method, segments)) {
-    return NextResponse.json({ error: "Unknown panel operation." }, { status: 404 });
-  }
-  const protectedPeerId = peerDestructiveOperation(method, segments);
+  const protectedPeerId = peerDestructiveOperation(method, upstreamSegments);
   if (protectedPeerId) {
     const assignmentError = await ensurePeerUnassigned(protectedPeerId);
     if (assignmentError) return assignmentError;
@@ -253,7 +318,7 @@ async function proxy(
   let target: URL;
   try {
     target = new URL(
-      `/api/v1/${segments.map(encodeURIComponent).join("/")}`,
+      `/api/v1/${upstreamSegments.map(encodeURIComponent).join("/")}`,
       baseUrl,
     );
   } catch {

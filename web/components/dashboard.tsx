@@ -400,6 +400,23 @@ export function Dashboard({ role }: { role: "admin" | "user" }) {
             </p>
           </section>
 
+          <section className="panel flex flex-wrap items-center justify-between gap-3 p-4">
+            <div>
+              <p className="mono-label">Your VPN profile</p>
+              <p className="mt-1 text-[10px] text-[#718276]">
+                Download the configuration for your assigned peer. Keep this file private.
+              </p>
+            </div>
+            <a
+              className="inline-flex h-8 items-center gap-2 border border-[#354839] px-3 text-[10px] text-[#65d98a] hover:border-[#65d98a]"
+              download
+              href="/api/panel/profile/config"
+            >
+              <FileKey2 className="h-3.5 w-3.5" aria-hidden="true" />
+              DOWNLOAD CONFIG
+            </a>
+          </section>
+
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <Metric
               label="Data used today"
