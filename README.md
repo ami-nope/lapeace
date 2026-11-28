@@ -514,13 +514,14 @@ FastAPI agent → authenticated registry poll every 10 seconds
 
 Only these project files are involved:
 
-- `web/components/dashboard.tsx` — authenticated dashboard section and register
-  button; it sends no browser-supplied IP value.
+- `web/components/dashboard.tsx` — authenticated dashboard section, automatic
+  registration button, and a validated manual IPv4 fallback when Cloudflare
+  cannot identify an IPv4 for the request.
 - `cloudflare/src/worker.ts`, `cloudflare/src/core.ts`,
   `cloudflare/wrangler.toml`, `cloudflare/package.json`, and
   `cloudflare/tsconfig.json` — edge IP detection, session verification,
   persistent registry, service-token routes, Worker route configuration, and
-  test scripts.
+  test scripts, including IPv4-detection fallback cases.
 - `cloudflare/tests/core.test.mjs` — focused validation of session, address,
   expiry, and duplicate-registration behavior.
 - `agent/dynamic_ssh.py`, `agent/app.py` — optional poller and its lifecycle;
@@ -534,8 +535,10 @@ The Cloudflare Worker handles the same-origin API endpoints directly, so no
 Vercel API route is added for these paths. Cloudflare must proxy
 `lapeace.amii.lol`; the Worker route in `cloudflare/wrangler.toml` is scoped to
 `/api/dynamic-ssh*`. No CORS allowance is enabled. Registration POSTs must have
-the same origin and a valid signed admin cookie. The browser never supplies the
-authoritative IP.
+the same origin and a valid signed admin cookie. Automatic registration uses
+Cloudflare's client-IP header. If that header is IPv6, missing, or not a public
+IPv4, an administrator can enter a public IPv4 manually; the Worker validates
+that it is globally routable but cannot verify that it belongs to the browser.
 
 ### Secrets and persistence
 

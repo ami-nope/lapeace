@@ -191,6 +191,37 @@ export function isPublicIpv4(value: string): boolean {
   );
 }
 
+export type ClientIpv4Resolution = {
+  ip: string | null;
+  error: string | null;
+};
+
+export function resolveClientIpv4(value: string | null): ClientIpv4Resolution {
+  if (!value) {
+    return {
+      ip: null,
+      error: "Cloudflare did not provide a client address. Enter your public IPv4 manually.",
+    };
+  }
+  if (value.includes(",")) {
+    return {
+      ip: null,
+      error: "Cloudflare returned an ambiguous client address. Enter your public IPv4 manually.",
+    };
+  }
+  if (isPublicIpv4(value)) return { ip: value, error: null };
+  if (value.includes(":")) {
+    return {
+      ip: null,
+      error: "This request arrived over IPv6; enter your public IPv4 manually.",
+    };
+  }
+  return {
+    ip: null,
+    error: "Cloudflare did not report a public IPv4. Enter it manually.",
+  };
+}
+
 export function isExpired(lastUsedAt: string, now: number): boolean {
   const lastUsed = Date.parse(lastUsedAt);
   return Number.isFinite(lastUsed) && now - lastUsed > REGISTRATION_TTL_MS;

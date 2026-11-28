@@ -6,6 +6,7 @@ import {
   isPublicIpv4,
   registerRecord,
   readSessionClaims,
+  resolveClientIpv4,
   verifyAdminSession,
 } from "../src/core.ts";
 
@@ -29,6 +30,19 @@ test("public IPv4 validation rejects private, reserved, and malformed values", (
   }
   assert.equal(isPublicIpv4("8.8.8.8"), true);
   assert.equal(isPublicIpv4("1.1.1.1"), true);
+});
+
+test("client address detection explains when an IPv4 fallback is needed", () => {
+  assert.deepEqual(resolveClientIpv4("8.8.8.8"), {
+    ip: "8.8.8.8",
+    error: null,
+  });
+  assert.match(
+    resolveClientIpv4("2001:4860:4860::8888").error,
+    /arrived over IPv6/,
+  );
+  assert.match(resolveClientIpv4(null).error, /did not provide a client address/);
+  assert.equal(resolveClientIpv4("192.168.1.4").ip, null);
 });
 
 test("re-registration preserves first registration and updates last used", () => {

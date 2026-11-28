@@ -20,6 +20,7 @@ import {
   isPublicIpv4,
   readSessionClaims,
   registerRecord,
+  resolveClientIpv4,
   type DynamicIpRecord,
   type SyncStatus,
 } from "./core";
@@ -73,12 +74,6 @@ function jsonResponse(body: unknown, status = 200): Response {
       "X-Content-Type-Options": "nosniff",
     },
   });
-}
-
-function trustedClientIp(request: Request): string | null {
-  const header = request.headers.get("cf-connecting-ip");
-  if (!header || header.includes(",") || !isPublicIpv4(header)) return null;
-  return header;
 }
 
 function sameOrigin(request: Request): boolean {
@@ -345,7 +340,10 @@ export default {
       if (!(await verifyLiveAdminSession(request, env))) {
         return jsonResponse({ error: "Authentication required." }, 401);
       }
-      const currentIp = trustedClientIp(request);
+      const ipResolution = resolveClientIpv4(
+        request.headers.get("cf-connecting-ip"),
+      );
+      const currentIp = ipResolution.ip;
       const response = await registryRequest(
         env,
         `/internal/summary?ip=${encodeURIComponent(currentIp ?? "")}`,
@@ -361,8 +359,10 @@ export default {
         .at(-1) ?? null;
       return jsonResponse({
         currentIp,
-        ipError: currentIp ? null : "A public IPv4 address could not be established.",
-        registrationStatus: currentRecord?.status ?? "not_registered",
+        ipError: ipResolution.error,
+        registrationStatus: currentIp
+          ? currentRecord?.status ?? "not_registered"
+          : "unavailable",
         lastSuccessfulRegistration,
         lastVpsSync: summary.lastVpsSync,
         records: summary.records,
@@ -376,18 +376,51 @@ export default {
       if (!sameOrigin(request)) {
         return jsonResponse({ error: "Invalid request origin." }, 403);
       }
-      const currentIp = trustedClientIp(request);
-      if (!currentIp) {
+      const ipResolution = resolveClientIpv4(
+        request.headers.get("cf-connecting-ip"),
+      );
+      let registrationIp = ipResolution.ip;
+      let registrationSource = env.REGISTRATION_SOURCE || "cloudflare-edge";
+      if (request.body !== null) {
+        let payload: unknown;
+        try {
+          payload = await readJson(request);
+        } catch {
+          return jsonResponse({ error: "Invalid IP registration request." }, 400);
+        }
+        if (
+          typeof payload !== "object" ||
+          payload === null ||
+          Object.keys(payload).length !== 1 ||
+          !("ip" in payload) ||
+          typeof payload.ip !== "string"
+        ) {
+          return jsonResponse({ error: "Invalid IP registration request." }, 400);
+        }
+        if (!isPublicIpv4(payload.ip)) {
+          return jsonResponse(
+            { error: "Enter a globally routable public IPv4 address." },
+            422,
+          );
+        }
+        registrationIp = payload.ip;
+        registrationSource = "manual-admin";
+      }
+      if (!registrationIp) {
         return jsonResponse(
-          { error: "A globally routable public IPv4 address is required." },
+          {
+            error:
+              ipResolution.error ??
+              "A globally routable public IPv4 address is required.",
+          },
           422,
         );
       }
 
       const response = await registryRequest(env, "/internal/register", "POST", {
-        ip: currentIp,
+        ip: registrationIp,
         registeredAt: new Date().toISOString(),
-        source: env.REGISTRATION_SOURCE || "cloudflare-edge",
+        source: registrationSource,
       });
       if (!response.ok) return jsonResponse({ error: "Registry unavailable." }, 503);
       return jsonResponse(await response.json());
