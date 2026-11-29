@@ -285,6 +285,12 @@ def _iso_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+POLICY_CHAIN = "LAPEACE_CLIENT_POLICY"
+BLOCK_REASONS = {"manual", "daily_quota"}
+
+
+
+
 class AWGPeerManager:
     def __init__(
         self,
@@ -770,24 +776,158 @@ class AWGPeerManager:
                 "status": "active",
             }
 
-    def list_clients(self) -> list[dict[str, str]]:
+    def list_clients(self) -> list[dict[str, Any]]:
+        self.maintain_policy()
         with self._locked():
             state, _state_bytes, _state_stat = self._read_state()
-            clients = [
-                {
+            clients = []
+            for client_id, record in state["clients"].items():
+                reasons = sorted(set(record.get("blockReasons", [])))
+                until = record.get("dailyQuotaBlockedUntil") if "daily_quota" in reasons else None
+                clients.append({
                     "clientId": client_id,
                     "label": record["label"],
                     "address": f"{record['address']}/32",
                     "status": record["status"],
-                }
-                for client_id, record in state["clients"].items()
-            ]
+                    "blocked": bool(reasons),
+                    "blockReasons": reasons,
+                    "blockedUntil": until,
+                    "internetAccess": "blocked" if reasons else "allowed",
+                })
             return sorted(
                 clients,
                 key=lambda client: ipaddress.ip_address(
                     client["address"].split("/")[0]
                 ),
             )
+
+    def _iptables(self, *arguments: str) -> None:
+        try:
+            result = subprocess.run(
+                ["iptables", "-w", *arguments],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=COMMAND_TIMEOUT_SECONDS,
+                shell=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise AWGProvisioningError("Client firewall policy could not be applied.") from error
+        if result.returncode != 0:
+            raise AWGProvisioningError("Client firewall policy could not be applied.")
+
+    def _apply_policy_firewall(self, state: dict[str, Any]) -> None:
+        chain = subprocess.run(
+            ["iptables", "-w", "-S", POLICY_CHAIN],
+            check=False, capture_output=True, text=True,
+            timeout=COMMAND_TIMEOUT_SECONDS, shell=False,
+        )
+        if chain.returncode != 0:
+            self._iptables("-N", POLICY_CHAIN)
+        self._iptables("-F", POLICY_CHAIN)
+        hook = subprocess.run(
+            ["iptables", "-w", "-C", "FORWARD", "-j", POLICY_CHAIN],
+            check=False, capture_output=True, text=True,
+            timeout=COMMAND_TIMEOUT_SECONDS, shell=False,
+        )
+        if hook.returncode != 0:
+            self._iptables("-I", "FORWARD", "1", "-j", POLICY_CHAIN)
+
+        for record in state["clients"].values():
+            reasons = set(record.get("blockReasons", []))
+            if record.get("status") != "active" or not reasons:
+                continue
+            address = str(ipaddress.IPv4Address(record["address"]))
+            self._iptables("-A", POLICY_CHAIN, "-i", self.interface, "-s", address, "-j", "DROP")
+            self._iptables("-A", POLICY_CHAIN, "-o", self.interface, "-d", address, "-j", "DROP")
+
+    def maintain_policy(self) -> None:
+        with self._locked():
+            state, state_bytes, state_stat = self._read_state()
+            changed = False
+            now = datetime.now(timezone.utc)
+            for record in state["clients"].values():
+                reasons = set(record.get("blockReasons", []))
+                until = record.get("dailyQuotaBlockedUntil")
+                if "daily_quota" in reasons:
+                    try:
+                        expiry = datetime.fromisoformat(until.replace("Z", "+00:00"))
+                        if expiry.tzinfo is None:
+                            raise ValueError("timezone required")
+                    except (AttributeError, TypeError, ValueError) as error:
+                        raise AWGProvisioningError("Daily quota block expiry is invalid.") from error
+                    if expiry <= now:
+                        reasons.discard("daily_quota")
+                        record["blockReasons"] = sorted(reasons)
+                        record.pop("dailyQuotaBlockedUntil", None)
+                        changed = True
+            if changed:
+                self._atomic_write(
+                    self.state_path,
+                    json.dumps(state, separators=(",", ":"), sort_keys=True).encode("utf-8"),
+                    mode=0o600,
+                    previous_stat=state_stat,
+                )
+            self._apply_policy_firewall(state)
+
+    def set_block_reason(
+        self,
+        client_id: str,
+        reason: str,
+        blocked: bool,
+        blocked_until: str | None = None,
+    ) -> dict[str, Any]:
+        if reason not in BLOCK_REASONS or not isinstance(blocked, bool):
+            raise AWGProvisioningError("Invalid internet block policy.")
+        if reason == "daily_quota" and blocked:
+            if not isinstance(blocked_until, str):
+                raise AWGProvisioningError("Daily quota blocks require an expiry timestamp.")
+            try:
+                expiry = datetime.fromisoformat(blocked_until.replace("Z", "+00:00"))
+                if expiry.tzinfo is None:
+                    raise ValueError("timezone required")
+            except ValueError as error:
+                raise AWGProvisioningError("Daily quota block expiry is invalid.") from error
+        if reason == "manual" and blocked_until is not None:
+            raise AWGProvisioningError("Manual blocks cannot have an automatic expiry.")
+
+        with self._locked():
+            state, _state_bytes, state_stat = self._read_state()
+            record = self._client(client_id, state)
+            reasons = set(record.get("blockReasons", []))
+            if blocked:
+                reasons.add(reason)
+            else:
+                reasons.discard(reason)
+            record["blockReasons"] = sorted(reasons)
+            if reason == "daily_quota":
+                if blocked:
+                    record["dailyQuotaBlockedUntil"] = blocked_until
+                else:
+                    record.pop("dailyQuotaBlockedUntil", None)
+            record["updatedAt"] = _iso_now()
+            self._atomic_write(
+                self.state_path,
+                json.dumps(state, separators=(",", ":"), sort_keys=True).encode("utf-8"),
+                mode=0o600,
+                previous_stat=state_stat,
+            )
+            self._apply_policy_firewall(state)
+            return {
+                "clientId": client_id,
+                "blocked": bool(reasons),
+                "blockReasons": sorted(reasons),
+                "blockedUntil": record.get("dailyQuotaBlockedUntil"),
+                "internetAccess": "blocked" if reasons else "allowed",
+            }
+
+    def set_manual_block(self, client_id: str, blocked: bool) -> dict[str, Any]:
+        return self.set_block_reason(client_id, "manual", blocked)
+
+    def set_daily_quota_block(
+        self, client_id: str, blocked: bool, blocked_until: str | None
+    ) -> dict[str, Any]:
+        return self.set_block_reason(client_id, "daily_quota", blocked, blocked_until)
 
     def _client(self, client_id: str, state: dict[str, Any]) -> dict[str, Any]:
         if not CLIENT_ID_PATTERN.fullmatch(client_id):
@@ -1096,6 +1236,9 @@ def _dispatch(manager: AWGPeerManager, request: dict[str, Any]) -> Any:
         "regenerate": {"operation", "clientId"},
         "client_config": {"operation", "clientId"},
         "client_qr_svg": {"operation", "clientId"},
+        "block": {"operation", "clientId"},
+        "unblock": {"operation", "clientId"},
+        "set_quota_block": {"operation", "clientId", "blocked", "blockedUntil"},
     }
     if not isinstance(operation, str) or operation not in fields:
         raise AWGProvisioningError("Unsupported helper operation.")
@@ -1125,6 +1268,18 @@ def _dispatch(manager: AWGPeerManager, request: dict[str, Any]) -> Any:
         return manager.client_config(client_id)
     if operation == "client_qr_svg":
         return base64.b64encode(manager.client_qr_svg(client_id)).decode("ascii")
+    if operation == "block":
+        return manager.set_manual_block(client_id, True)
+    if operation == "unblock":
+        return manager.set_manual_block(client_id, False)
+    if operation == "set_quota_block":
+        blocked = request["blocked"]
+        blocked_until = request["blockedUntil"]
+        if not isinstance(blocked, bool):
+            raise AWGProvisioningError("Quota block state must be a boolean.")
+        if blocked_until is not None and not isinstance(blocked_until, str):
+            raise AWGProvisioningError("Quota block expiry must be a timestamp or null.")
+        return manager.set_daily_quota_block(client_id, blocked, blocked_until)
     raise AWGProvisioningError("Unsupported helper operation.")
 
 
@@ -1242,6 +1397,18 @@ def serve_forever(
     agent_gid: int,
     socket_path: Path = HELPER_SOCKET_PATH,
 ) -> None:
+    manager.maintain_policy()
+    maintenance_stop = threading.Event()
+
+    def maintain_policy_loop() -> None:
+        while not maintenance_stop.wait(5):
+            try:
+                manager.maintain_policy()
+            except Exception as error:
+                logging.error("Client firewall policy reconciliation failed: %s", type(error).__name__)
+
+    maintenance_thread = threading.Thread(target=maintain_policy_loop, daemon=True)
+    maintenance_thread.start()
     listener = _prepare_socket(socket_path, agent_gid)
     logging.info("AWG helper listening on its restricted Unix socket")
     try:
@@ -1251,6 +1418,8 @@ def serve_forever(
                 connection.settimeout(20)
                 _handle_connection(connection, manager, allowed_uid)
     finally:
+        maintenance_stop.set()
+        maintenance_thread.join(timeout=2)
         listener.close()
         try:
             socket_path.unlink()
