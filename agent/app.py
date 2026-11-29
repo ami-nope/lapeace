@@ -69,7 +69,7 @@ class ClientPolicy(BaseModel):
     daily_quota_bytes: int | None = Field(default=None, alias="dailyQuotaBytes", ge=1)
     daily_baseline_upload_bytes: int = Field(default=0, alias="dailyBaselineUploadBytes", ge=0)
     daily_baseline_download_bytes: int = Field(default=0, alias="dailyBaselineDownloadBytes", ge=0)
-    daily_baseline_date: str = Field(alias="dailyBaselineDate", pattern=r"^\\d{4}-\\d{2}-\\d{2}$")
+    daily_baseline_date: str = Field(alias="dailyBaselineDate", pattern=r"^\d{4}-\d{2}-\d{2}$")
 
 
 class ClientPoliciesRequest(BaseModel):
