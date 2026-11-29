@@ -519,15 +519,26 @@ def regenerate_client(client_id: str) -> dict[str, str]:
 @app.get("/api/v1/clients/{client_id}/config", dependencies=[Depends(authenticated)])
 def download_client_config(client_id: str) -> Response:
     validate_client_id(client_id)
+    client = awg_peer_client()
     try:
-        config = awg_peer_client().client_config(client_id)
+        clients = client.list_clients()
+        label = next(
+            (item["label"] for item in clients if item["clientId"] == client_id),
+            "peer",
+        )
+        config = client.client_config(client_id)
     except AWGProvisioningError as error:
         raise _awg_http_error(error) from error
+    filename_stem = label if re.fullmatch(r"[A-Za-z0-9]+", label) else re.sub(
+        r"[^A-Za-z0-9]", "", label
+    )[:4]
+    if not filename_stem:
+        filename_stem = "peer"
     return Response(
         content=config,
         media_type="text/plain; charset=utf-8",
         headers={
-            "Content-Disposition": f'attachment; filename="lapeace-{client_id}.conf"'
+            "Content-Disposition": f'attachment; filename="{filename_stem}.conf"'
         },
     )
 

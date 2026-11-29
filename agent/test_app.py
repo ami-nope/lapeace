@@ -323,7 +323,7 @@ def test_peer_lifecycle_routes_return_downloadable_config_and_qr(monkeypatch):
         def list_clients(self):
             return [
                 {
-                    "clientId": "b" * 64,
+                    "clientId": client_id,
                     "label": "phone",
                     "address": "10.66.67.3/32",
                     "status": "active",
@@ -388,9 +388,40 @@ def test_peer_lifecycle_routes_return_downloadable_config_and_qr(monkeypatch):
     assert "not implemented" in limited.json()["detail"]
     assert download.status_code == 200
     assert download.headers["content-disposition"].endswith(
-        f'lapeace-{client_id}.conf"'
+        'filename="phone.conf"'
     )
     assert "PrivateKey = client-only" in download.text
     assert qr.status_code == 200
     assert qr.headers["content-type"].startswith("image/svg+xml")
     assert qr.content == b"<svg/>"
+
+
+def test_config_filename_sanitizes_symbolic_peer_labels(monkeypatch):
+    monkeypatch.setenv("PANEL_API_TOKEN", TOKEN)
+    client_id = "c" * 64
+
+    class StubManager:
+        def list_clients(self):
+            return [
+                {
+                    "clientId": client_id,
+                    "label": "my-phone_2",
+                    "address": "10.66.67.4/32",
+                    "status": "active",
+                }
+            ]
+
+        def client_config(self, value):
+            assert value == client_id
+            return "[Interface]\nPrivateKey = client-only\n"
+
+    monkeypatch.setattr("app.awg_peer_client", StubManager)
+    response = TestClient(app).get(
+        f"/api/v1/clients/{client_id}/config",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-disposition"].endswith(
+        'filename="myph.conf"'
+    )
