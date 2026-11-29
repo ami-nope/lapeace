@@ -825,13 +825,19 @@ class AWGPeerManager:
         if chain.returncode != 0:
             self._iptables("-N", POLICY_CHAIN)
         self._iptables("-F", POLICY_CHAIN)
-        hook = subprocess.run(
-            ["iptables", "-w", "-C", "FORWARD", "-j", POLICY_CHAIN],
-            check=False, capture_output=True, text=True,
-            timeout=COMMAND_TIMEOUT_SECONDS, shell=False,
-        )
-        if hook.returncode != 0:
-            self._iptables("-I", "FORWARD", "1", "-j", POLICY_CHAIN)
+        # AWG PostUp inserts broad ACCEPT rules at FORWARD position 1.
+        # Reinstall our jump at position 1 on every reconciliation so those
+        # rules can never bypass a client policy.
+        while True:
+            hook = subprocess.run(
+                ["iptables", "-w", "-C", "FORWARD", "-j", POLICY_CHAIN],
+                check=False, capture_output=True, text=True,
+                timeout=COMMAND_TIMEOUT_SECONDS, shell=False,
+            )
+            if hook.returncode != 0:
+                break
+            self._iptables("-D", "FORWARD", "-j", POLICY_CHAIN)
+        self._iptables("-I", "FORWARD", "1", "-j", POLICY_CHAIN)
 
         for record in state["clients"].values():
             reasons = set(record.get("blockReasons", []))
