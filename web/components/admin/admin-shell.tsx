@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -76,8 +76,9 @@ function AdminShellFrame({ children }: { children: ReactNode }) {
           </nav>
           <div className="hidden border-t border-[#26382b] p-3 lg:block">
             <p className="mono-label">Management plane</p>
-            <p className="mt-1 flex items-center text-[9px] text-[#d8a64e]">
-              <span className="status-dot" /> NO WRITE ACCESS
+            <p className={`mt-1 flex items-center text-[9px] ${snapshot?.interface.status === "online" ? "text-[#65d98a]" : "text-[#d8a64e]"}`}>
+              <span className="status-dot" />
+              {snapshot?.interface.status === "online" ? "AGENT CONNECTED" : "AGENT UNAVAILABLE"}
             </p>
           </div>
         </aside>
