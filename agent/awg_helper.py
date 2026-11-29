@@ -851,7 +851,7 @@ class AWGPeerManager:
         try:
             result = subprocess.run(
                 ["iptables-restore", "-w", "--noflush"],
-                input="\\n".join(rules) + "\\n",
+                input="\n".join(rules) + "\n",
                 check=False, capture_output=True, text=True,
                 timeout=COMMAND_TIMEOUT_SECONDS, shell=False,
             )
