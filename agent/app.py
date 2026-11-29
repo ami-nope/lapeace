@@ -163,7 +163,10 @@ async def quota_enforcement_loop() -> None:
                     peer_id = policy["peerId"]
                     quota = policy.get("dailyQuotaBytes")
                     if quota is None:
-                        client.set_quota_block(peer_id, False, None)
+                        try:
+                            client.set_quota_block(peer_id, False, None)
+                        except AWGClientNotFound:
+                            continue
                         continue
                     peer = peers.get(peer_id)
                     if peer is None:
@@ -183,11 +186,14 @@ async def quota_enforcement_loop() -> None:
                         upload = peer["dailyUploadBytes"]
                         download = peer["dailyDownloadBytes"]
                     reached = upload + download >= quota
-                    client.set_quota_block(
-                        peer_id,
-                        reached,
-                        next_midnight if reached else None,
-                    )
+                    try:
+                        client.set_quota_block(
+                            peer_id,
+                            reached,
+                            next_midnight if reached else None,
+                        )
+                    except AWGClientNotFound:
+                        continue
         except asyncio.CancelledError:
             raise
         except Exception:
