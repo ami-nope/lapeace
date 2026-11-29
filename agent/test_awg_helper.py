@@ -22,6 +22,16 @@ class StubManager:
     def create(self, label):
         return {"clientId": "a" * 64, "label": label}
 
+    def set_manual_block(self, client_id, blocked):
+        return {"clientId": client_id, "blocked": blocked}
+
+    def set_daily_quota_block(self, client_id, blocked, blocked_until):
+        return {
+            "clientId": client_id,
+            "blocked": blocked,
+            "blockedUntil": blocked_until,
+        }
+
 
 def test_helper_allows_only_explicit_operations_and_fields():
     manager = StubManager()
@@ -137,3 +147,31 @@ def test_unprivileged_client_uses_fixed_unix_stream_and_allowlisted_request(monk
 
     assert clients[0]["address"] == "10.66.67.3/32"
     assert sent["request"] == {"operation": "list"}
+
+
+
+def test_helper_dispatches_only_explicit_internet_block_operations():
+    manager = StubManager()
+    client_id = "a" * 64
+
+    assert _dispatch(manager, {"operation": "block", "clientId": client_id})[
+        "blocked"
+    ] is True
+    assert _dispatch(manager, {"operation": "unblock", "clientId": client_id})[
+        "blocked"
+    ] is False
+    assert _dispatch(
+        manager,
+        {
+            "operation": "set_quota_block",
+            "clientId": client_id,
+            "blocked": True,
+            "blockedUntil": "2026-11-30T00:00:00+05:30",
+        },
+    )["blockedUntil"] == "2026-11-30T00:00:00+05:30"
+
+    with pytest.raises(AWGProvisioningError, match="fields"):
+        _dispatch(
+            manager,
+            {"operation": "block", "clientId": client_id, "blocked": True},
+        )
