@@ -835,28 +835,52 @@ class AWGPeerManager:
         )
         if chain.returncode != 0:
             self._iptables("-N", POLICY_CHAIN)
-        self._iptables("-F", POLICY_CHAIN)
-        # AWG PostUp inserts broad ACCEPT rules at FORWARD position 1.
-        # Reinstall our jump at position 1 on every reconciliation so those
-        # rules can never bypass a client policy.
-        while True:
-            hook = subprocess.run(
-                ["iptables", "-w", "-C", "FORWARD", "-j", POLICY_CHAIN],
-                check=False, capture_output=True, text=True,
-                timeout=COMMAND_TIMEOUT_SECONDS, shell=False,
-            )
-            if hook.returncode != 0:
-                break
-            self._iptables("-D", "FORWARD", "-j", POLICY_CHAIN)
-        self._iptables("-I", "FORWARD", "1", "-j", POLICY_CHAIN)
-
+        rules = ["*filter", f"-F {POLICY_CHAIN}"]
         for record in state["clients"].values():
             reasons = set(record.get("blockReasons", []))
             if record.get("status") != "active" or not reasons:
                 continue
             address = str(ipaddress.IPv4Address(record["address"]))
-            self._iptables("-A", POLICY_CHAIN, "-i", self.interface, "-s", address, "-j", "DROP")
-            self._iptables("-A", POLICY_CHAIN, "-o", self.interface, "-d", address, "-j", "DROP")
+            rules.append(
+                f"-A {POLICY_CHAIN} -i {self.interface} -s {address}/32 -j DROP"
+            )
+            rules.append(
+                f"-A {POLICY_CHAIN} -o {self.interface} -d {address}/32 -j DROP"
+            )
+        rules.append("COMMIT")
+        try:
+            result = subprocess.run(
+                ["iptables-restore", "-w", "--noflush"],
+                input="\\n".join(rules) + "\\n",
+                check=False, capture_output=True, text=True,
+                timeout=COMMAND_TIMEOUT_SECONDS, shell=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise AWGProvisioningError("Client firewall policy could not be applied.") from error
+        if result.returncode != 0:
+            raise AWGProvisioningError("Client firewall policy could not be applied.")
+
+        # AWG PostUp inserts broad ACCEPT rules at FORWARD position 1.
+        # Keep the policy jump at position 1 so those rules cannot bypass it.
+        forward = subprocess.run(
+            ["iptables", "-w", "-S", "FORWARD"],
+            check=False, capture_output=True, text=True,
+            timeout=COMMAND_TIMEOUT_SECONDS, shell=False,
+        )
+        if forward.returncode != 0:
+            raise AWGProvisioningError("Could not inspect the forwarding policy hook.")
+        hook_line = f"-A FORWARD -j {POLICY_CHAIN}"
+        if forward.stdout.splitlines()[1:2] != [hook_line]:
+            while True:
+                hook = subprocess.run(
+                    ["iptables", "-w", "-C", "FORWARD", "-j", POLICY_CHAIN],
+                    check=False, capture_output=True, text=True,
+                    timeout=COMMAND_TIMEOUT_SECONDS, shell=False,
+                )
+                if hook.returncode != 0:
+                    break
+                self._iptables("-D", "FORWARD", "-j", POLICY_CHAIN)
+            self._iptables("-I", "FORWARD", "1", "-j", POLICY_CHAIN)
 
     def maintain_policy(self) -> None:
         with self._locked():
