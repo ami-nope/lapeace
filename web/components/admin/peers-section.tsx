@@ -115,6 +115,41 @@ export function PeersSection() {
     }
   }
 
+  async function toggleInternetBlock(peer: ManagedPeer) {
+    const manuallyBlocked = peer.blockReasons?.includes("manual") ?? false;
+    const operation = manuallyBlocked ? "unblock" : "block";
+    setPeerBusy(peer.clientId);
+    setActionError("");
+    setActionNotice("");
+    try {
+      const response = await fetch(
+        `/api/panel/clients/${peer.clientId}/${operation}`,
+        { method: "POST" },
+      );
+      if (!response.ok) {
+        const result = (await response.json()) as {
+          error?: string;
+          detail?: string;
+        };
+        throw new Error(
+          result.error ?? result.detail ?? `Internet ${operation} failed.`,
+        );
+      }
+      setActionNotice(
+        manuallyBlocked
+          ? `Manual internet block removed for ${peer.label}. Other restrictions remain in force.`
+          : `Internet access blocked for ${peer.label}. The VPN tunnel remains connected.`,
+      );
+      await refreshAccounts();
+    } catch (caught) {
+      setActionError(
+        caught instanceof Error ? caught.message : "Peer service unavailable.",
+      );
+    } finally {
+      setPeerBusy(null);
+    }
+  }
+
   async function changePeerStatus(
     peer: ManagedPeer,
     action: "pause" | "resume" | "revoke" | "regenerate",
@@ -424,6 +459,20 @@ export function PeersSection() {
                         >
                           {peer.status.toUpperCase()}
                         </div>
+                        {peer.blockReasons?.length ? (
+                          <div className="mt-1 text-[9px] leading-4 text-[#e2a095]">
+                            INTERNET BLOCKED · {peer.blockReasons.map((reason) =>
+                              reason === "daily_quota" ? "DAILY QUOTA" : "MANUAL",
+                            ).join(" + ")}
+                            {peer.blockedUntil
+                              ? ` · UNTIL ${new Date(peer.blockedUntil).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" })} IST`
+                              : ""}
+                          </div>
+                        ) : (
+                          <div className="mt-1 text-[9px] text-[#65d98a]">
+                            INTERNET ALLOWED
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-2 text-[#9caf9e]">
                         {peer.address}
@@ -499,6 +548,16 @@ export function PeersSection() {
                             variant="quiet"
                           >
                             REKEY
+                          </Button>
+                          <Button
+                            disabled={peerBusy !== null || peer.status !== "active"}
+                            onClick={() => void toggleInternetBlock(peer)}
+                            size="small"
+                            variant="quiet"
+                          >
+                            {peer.blockReasons?.includes("manual")
+                              ? "UNBLOCK NET"
+                              : "BLOCK NET"}
                           </Button>
                           <Button
                             disabled={peerBusy !== null || Boolean(owner)}
