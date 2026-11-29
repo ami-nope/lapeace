@@ -83,6 +83,10 @@ export type ManagedPeer = {
   label: string;
   address: string;
   status: "active" | "paused";
+  blocked?: boolean;
+  blockReasons?: string[];
+  blockedUntil?: string | null;
+  internetAccess?: "allowed" | "blocked";
 };
 
 export type AdminPeerMetadata = {
@@ -103,6 +107,18 @@ export function isManagedPeer(value: unknown): value is ManagedPeer {
     "address" in value &&
     typeof value.address === "string" &&
     "status" in value &&
-    (value.status === "active" || value.status === "paused")
+    (value.status === "active" || value.status === "paused") &&
+    (!("blocked" in value) || typeof value.blocked === "boolean") &&
+    (!("blockReasons" in value) ||
+      (Array.isArray(value.blockReasons) &&
+        value.blockReasons.every((reason) =>
+          ["manual", "daily_quota"].includes(String(reason)),
+        ))) &&
+    (!("blockedUntil" in value) ||
+      value.blockedUntil === null ||
+      typeof value.blockedUntil === "string") &&
+    (!("internetAccess" in value) ||
+      value.internetAccess === "allowed" ||
+      value.internetAccess === "blocked")
   );
 }
