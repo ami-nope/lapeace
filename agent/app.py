@@ -470,7 +470,7 @@ def add_client(payload: AddPeerRequest) -> dict[str, str]:
 
 
 @app.get("/api/v1/clients", dependencies=[Depends(authenticated)])
-def list_clients() -> dict[str, list[dict[str, str]]]:
+def list_clients() -> dict[str, list[dict[str, Any]]]:
     try:
         return {"clients": awg_peer_client().list_clients()}
     except AWGProvisioningError as error:
