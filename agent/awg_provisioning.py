@@ -3,6 +3,7 @@
 import base64
 import json
 import re
+from typing import Any
 import socket
 
 
@@ -113,6 +114,31 @@ class AWGPeerClient:
         ):
             raise AWGProvisioningError("AWG helper returned invalid peer data.")
         return result
+
+    def block(self, client_id: str) -> dict[str, Any]:
+        self._validate_client_id(client_id)
+        return self._request("block", clientId=client_id)
+
+    def unblock(self, client_id: str) -> dict[str, Any]:
+        self._validate_client_id(client_id)
+        return self._request("unblock", clientId=client_id)
+
+    def set_quota_block(
+        self, client_id: str, blocked: bool, blocked_until: str | None = None
+    ) -> dict[str, Any]:
+        self._validate_client_id(client_id)
+        if not isinstance(blocked, bool):
+            raise AWGProvisioningError("Quota block state must be a boolean.")
+        if blocked and not isinstance(blocked_until, str):
+            raise AWGProvisioningError("Quota block requires an expiry timestamp.")
+        if not blocked:
+            blocked_until = None
+        return self._request(
+            "set_quota_block",
+            clientId=client_id,
+            blocked=blocked,
+            blockedUntil=blocked_until,
+        )
 
     def pause(self, client_id: str) -> dict[str, str]:
         self._validate_client_id(client_id)
