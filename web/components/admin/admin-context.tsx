@@ -220,6 +220,20 @@ export function AdminDashboardProvider({ children }: { children: ReactNode }) {
         );
       }
       setAccountsError("");
+      try {
+        const policyResponse = await fetch("/api/panel/policies", {
+          method: "POST",
+          cache: "no-store",
+        });
+        if (!policyResponse.ok) {
+          const result = (await policyResponse.json()) as { error?: string };
+          setAccountsError(
+            result.error ?? "Daily quota policies could not be synchronized.",
+          );
+        }
+      } catch {
+        setAccountsError("Daily quota policies could not be synchronized.");
+      }
     } catch (caught) {
       setAdminPeerMetadata({
         labelsByPeerId: null,
