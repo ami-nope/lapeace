@@ -97,7 +97,7 @@ class AWGPeerClient:
             raise AWGProvisioningError("AWG helper returned an invalid create result.")
         return result
 
-    def list_clients(self) -> list[dict[str, str]]:
+    def list_clients(self) -> list[dict[str, Any]]:
         result = self._request("list")
         if (
             not isinstance(result, list)
