@@ -4,10 +4,12 @@ from contextlib import asynccontextmanager
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 import re
-from datetime import date, datetime, timezone
+import tempfile
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -31,15 +33,15 @@ IST = ZoneInfo("Asia/Kolkata")
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    task = None
+    tasks = [asyncio.create_task(quota_enforcement_loop())]
     if os.environ.get("DYNAMIC_SSH_ENABLED", "").lower() == "true":
-        task = asyncio.create_task(dynamic_sync_loop())
-        application.state.dynamic_sync_task = task
+        tasks.append(asyncio.create_task(dynamic_sync_loop()))
     try:
         yield
     finally:
-        if task is not None:
+        for task in tasks:
             task.cancel()
+        for task in tasks:
             try:
                 await task
             except asyncio.CancelledError:
@@ -62,6 +64,18 @@ class AddPeerRequest(BaseModel):
     download_limit_bps: int | None = Field(default=None, ge=1)
 
 
+class ClientPolicy(BaseModel):
+    peer_id: str = Field(alias="peerId", pattern=r"^[a-f0-9]{64}$")
+    daily_quota_bytes: int | None = Field(default=None, alias="dailyQuotaBytes", ge=1)
+    daily_baseline_upload_bytes: int = Field(default=0, alias="dailyBaselineUploadBytes", ge=0)
+    daily_baseline_download_bytes: int = Field(default=0, alias="dailyBaselineDownloadBytes", ge=0)
+    daily_baseline_date: str = Field(alias="dailyBaselineDate", pattern=r"^\\d{4}-\\d{2}-\\d{2}$")
+
+
+class ClientPoliciesRequest(BaseModel):
+    policies: list[ClientPolicy] = Field(max_length=500)
+
+
 def settings() -> tuple[str, Path, str]:
     token = os.environ.get("PANEL_API_TOKEN", "")
     interface = os.environ.get("AWG_INTERFACE", "awg0")
@@ -73,6 +87,112 @@ def settings() -> tuple[str, Path, str]:
     if not INTERFACE_PATTERN.fullmatch(interface):
         raise HTTPException(status_code=503, detail="Configured interface name is invalid.")
     return token, monitor_file, interface
+
+
+def policy_state_path() -> Path:
+    return Path(
+        os.environ.get(
+            "CLIENT_POLICY_STATE_FILE",
+            "/opt/lapeace/data/client-policies.json",
+        )
+    )
+
+
+def _read_policy_state() -> dict[str, Any]:
+    path = policy_state_path()
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"version": 1, "policies": []}
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise RuntimeError("Client policy state is unavailable or malformed.") from error
+    if (
+        not isinstance(payload, dict)
+        or payload.get("version") != 1
+        or not isinstance(payload.get("policies"), list)
+    ):
+        raise RuntimeError("Client policy state has an invalid format.")
+    return payload
+
+
+def _write_policy_state(policies: list[dict[str, Any]]) -> None:
+    path = policy_state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    try:
+        os.fchmod(descriptor, 0o640)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+            descriptor = -1
+            json.dump(
+                {"version": 1, "policies": policies},
+                output,
+                separators=(",", ":"),
+                sort_keys=True,
+            )
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+        temporary = ""
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+        if temporary and os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+async def quota_enforcement_loop() -> None:
+    while True:
+        try:
+            policies = _read_policy_state()["policies"]
+            if policies:
+                monitor_path = Path(
+                    os.environ.get("MONITOR_STATE_FILE", "/opt/lapeace/data/usage.json")
+                )
+                interface = os.environ.get("AWG_INTERFACE", "awg0")
+                document = _read_json(monitor_path)
+                snapshot = build_dashboard_snapshot(document, interface)
+                peers = {peer["id"]: peer for peer in snapshot["peers"]}
+                now = datetime.now(IST)
+                next_midnight = datetime.combine(
+                    now.date() + timedelta(days=1), time.min, tzinfo=IST
+                ).isoformat()
+                client = awg_peer_client()
+                for policy in policies:
+                    peer_id = policy["peerId"]
+                    quota = policy.get("dailyQuotaBytes")
+                    if quota is None:
+                        client.set_quota_block(peer_id, False, None)
+                        continue
+                    peer = peers.get(peer_id)
+                    if peer is None:
+                        continue
+                    if policy.get("dailyBaselineDate") == now.date().isoformat():
+                        upload = max(
+                            0,
+                            peer["dailyUploadBytes"]
+                            - policy.get("dailyBaselineUploadBytes", 0),
+                        )
+                        download = max(
+                            0,
+                            peer["dailyDownloadBytes"]
+                            - policy.get("dailyBaselineDownloadBytes", 0),
+                        )
+                    else:
+                        upload = peer["dailyUploadBytes"]
+                        download = peer["dailyDownloadBytes"]
+                    reached = upload + download >= quota
+                    client.set_quota_block(
+                        peer_id,
+                        reached,
+                        next_midnight if reached else None,
+                    )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logging.exception("Daily quota enforcement cycle failed.")
+        await asyncio.sleep(10)
 
 
 def require_token(authorization: str | None = Header(default=None)) -> None:
@@ -467,6 +587,29 @@ def add_client(payload: AddPeerRequest) -> dict[str, str]:
         return awg_peer_client().create(payload.label)
     except AWGProvisioningError as error:
         raise _awg_http_error(error) from error
+
+
+@app.post("/api/v1/policies", dependencies=[Depends(authenticated)])
+def sync_client_policies(payload: ClientPoliciesRequest) -> dict[str, Any]:
+    policies = [policy.model_dump(by_alias=True) for policy in payload.policies]
+    peer_ids = [policy["peerId"] for policy in policies]
+    if len(peer_ids) != len(set(peer_ids)):
+        raise HTTPException(status_code=400, detail="Duplicate peer policy.")
+    try:
+        previous = _read_policy_state()["policies"]
+        _write_policy_state(policies)
+        current_ids = set(peer_ids)
+        client = awg_peer_client()
+        for old_policy in previous:
+            old_peer_id = old_policy.get("peerId")
+            if isinstance(old_peer_id, str) and old_peer_id not in current_ids:
+                try:
+                    client.set_quota_block(old_peer_id, False, None)
+                except AWGClientNotFound:
+                    pass
+        return {"synced": len(policies)}
+    except (OSError, RuntimeError, AWGProvisioningError) as error:
+        raise HTTPException(status_code=503, detail="Could not synchronize client policies.") from error
 
 
 @app.get("/api/v1/clients", dependencies=[Depends(authenticated)])
