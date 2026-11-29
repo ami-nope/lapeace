@@ -6,6 +6,7 @@ import { isSameOrigin } from "@/lib/session";
 import {
   calculateAccountUsage,
   isUsageAssignment,
+  istDate,
   UsageTelemetryUnavailableError,
 } from "@/lib/usage-accounting";
 
@@ -17,6 +18,7 @@ function isAllowed(method: Method, segments: string[]): boolean {
   if (method === "GET" && (path === "snapshot" || path === "events")) return true;
   if (method === "GET" && path === "clients") return true;
   if (method === "POST" && path === "clients") return true;
+  if (method === "POST" && path === "policies") return true;
   if (
     method === "POST" &&
     /^clients\/[a-f0-9]{64}\/(pause|resume|regenerate|block|unblock|quota-block)$/.test(path)
@@ -263,6 +265,192 @@ async function userAssignedPeer(accountId: string): Promise<string | Response> {
   return payload.account.peerId;
 }
 
+async function syncClientPolicies(): Promise<Response> {
+  const baseUrl = process.env.AGENT_BASE_URL;
+  const apiToken = process.env.AGENT_API_TOKEN;
+  if (!baseUrl || !apiToken) {
+    return NextResponse.json({ error: "The VPS agent is not configured." }, { status: 503 });
+  }
+
+  let accountsResponse: Response;
+  try {
+    accountsResponse = await accountStoreFetch("internal/accounts");
+  } catch {
+    return NextResponse.json({ error: "Account store is unavailable." }, { status: 503 });
+  }
+  if (!accountsResponse.ok) {
+    return NextResponse.json({ error: "Could not load account policies." }, { status: 503 });
+  }
+
+  let accountsPayload: unknown;
+  try {
+    accountsPayload = await accountsResponse.json();
+  } catch {
+    return NextResponse.json({ error: "Account store returned invalid data." }, { status: 503 });
+  }
+  if (
+    typeof accountsPayload !== "object" ||
+    accountsPayload === null ||
+    !("accounts" in accountsPayload) ||
+    !Array.isArray(accountsPayload.accounts) ||
+    !accountsPayload.accounts.every((account) =>
+      typeof account === "object" &&
+      account !== null &&
+      "id" in account && typeof account.id === "string" &&
+      "peerId" in account && typeof account.peerId === "string" &&
+      /^[a-f0-9]{64}$/.test(account.peerId) &&
+      "dailyQuotaBytes" in account &&
+      (account.dailyQuotaBytes === null ||
+        (typeof account.dailyQuotaBytes === "number" &&
+          Number.isSafeInteger(account.dailyQuotaBytes) &&
+          account.dailyQuotaBytes > 0))
+    )
+  ) {
+    return NextResponse.json({ error: "Account policy data is invalid." }, { status: 503 });
+  }
+
+  let snapshot;
+  try {
+    snapshot = await getAgentUsageSnapshot();
+  } catch (error) {
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : "Agent telemetry unavailable." },
+      { status: error instanceof AgentUsageError ? error.status : 503 },
+    );
+  }
+
+  const policies: Array<{
+    peerId: string;
+    dailyQuotaBytes: number | null;
+    dailyBaselineUploadBytes: number;
+    dailyBaselineDownloadBytes: number;
+    dailyBaselineDate: string;
+  }> = [];
+  const seenPeers = new Set<string>();
+
+  for (const account of accountsPayload.accounts) {
+    if (seenPeers.has(account.peerId)) {
+      return NextResponse.json({ error: "A peer is assigned to multiple accounts." }, { status: 503 });
+    }
+    seenPeers.add(account.peerId);
+
+    let profileResponse: Response;
+    try {
+      profileResponse = await accountStoreFetch(
+        `internal/profile?id=${encodeURIComponent(account.id)}`,
+      );
+    } catch {
+      return NextResponse.json({ error: "Could not load account assignment history." }, { status: 503 });
+    }
+    if (!profileResponse.ok) {
+      return NextResponse.json({ error: "Could not load account assignment history." }, { status: 503 });
+    }
+
+    let profilePayload: unknown;
+    try {
+      profilePayload = await profileResponse.json();
+    } catch {
+      return NextResponse.json({ error: "Account store returned invalid profile data." }, { status: 503 });
+    }
+    if (
+      typeof profilePayload !== "object" ||
+      profilePayload === null ||
+      !("account" in profilePayload) ||
+      typeof profilePayload.account !== "object" ||
+      profilePayload.account === null ||
+      !("usageAssignments" in profilePayload.account)
+    ) {
+      return NextResponse.json({ error: "Account assignment history is invalid." }, { status: 503 });
+    }
+
+    let assignments: unknown = profilePayload.account.usageAssignments;
+    if (!Array.isArray(assignments) || !assignments.every(isUsageAssignment)) {
+      return NextResponse.json({ error: "Account assignment history is invalid." }, { status: 503 });
+    }
+    if (assignments.length === 0) {
+      try {
+        const baseline = baselineForPeer(snapshot, account.peerId);
+        const migration = await accountStoreFetch(
+          "internal/profile/assignment-baseline",
+          "POST",
+          { id: account.id, baseline },
+        );
+        if (!migration.ok) {
+          return NextResponse.json({ error: "Could not initialize account usage tracking." }, { status: 503 });
+        }
+        const migrated = (await migration.json()) as { usageAssignments?: unknown };
+        assignments = migrated.usageAssignments;
+      } catch (error) {
+        return NextResponse.json(
+          { error: error instanceof Error ? error.message : "Could not initialize usage tracking." },
+          { status: error instanceof AgentUsageError ? error.status : 503 },
+        );
+      }
+    }
+    if (!Array.isArray(assignments) || !assignments.every(isUsageAssignment)) {
+      return NextResponse.json({ error: "Account assignment history is invalid." }, { status: 503 });
+    }
+
+    const activeAssignment = assignments
+      .filter((assignment) =>
+        assignment.peerId === account.peerId && !assignment.endedAt
+      )
+      .sort((a, b) => Date.parse(b.assignedAt) - Date.parse(a.assignedAt))[0];
+    if (!activeAssignment) {
+      return NextResponse.json({ error: "Account has no active peer assignment." }, { status: 503 });
+    }
+
+    const baselineDate = istDate(activeAssignment.assignedAt);
+    policies.push({
+      peerId: account.peerId,
+      dailyQuotaBytes: account.dailyQuotaBytes,
+      dailyBaselineUploadBytes:
+        baselineDate === istDate(snapshot.sampledAt)
+          ? activeAssignment.startUploadBytes
+          : 0,
+      dailyBaselineDownloadBytes:
+        baselineDate === istDate(snapshot.sampledAt)
+          ? activeAssignment.startDownloadBytes
+          : 0,
+      dailyBaselineDate: baselineDate,
+    });
+  }
+
+  let target: URL;
+  try {
+    target = new URL("/api/v1/policies", baseUrl);
+  } catch {
+    return NextResponse.json({ error: "The VPS agent address is invalid." }, { status: 503 });
+  }
+  if (target.protocol !== "https:" && target.hostname !== "localhost" && target.hostname !== "127.0.0.1") {
+    return NextResponse.json({ error: "The VPS agent must use HTTPS." }, { status: 503 });
+  }
+
+  try {
+    const response = await fetch(target, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ policies }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(7_000),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      return NextResponse.json(
+        { error: "The VPS agent rejected account policies.", detail: payload.detail },
+        { status: response.status },
+      );
+    }
+    return NextResponse.json({ synced: policies.length });
+  } catch {
+    return NextResponse.json({ error: "The VPS agent could not be reached." }, { status: 502 });
+  }
+}
+
+
 async function proxy(
   request: Request,
   context: RouteContext,
@@ -280,6 +468,12 @@ async function proxy(
   }
 
   const { segments } = await context.params;
+  if (method === "POST" && segments.join("/") === "policies") {
+    if (session.role !== "admin") {
+      return NextResponse.json({ error: "Administrator access required." }, { status: 403 });
+    }
+    return syncClientPolicies();
+  }
   let upstreamSegments = segments;
   if (session.role === "user") {
     if (method === "GET" && segments.join("/") === "summary" && session.accountId) {
