@@ -450,7 +450,10 @@ class AWGPeerManager:
             reasons = record.get("blockReasons", [])
             if (
                 not isinstance(reasons, list)
-                or any(reason not in BLOCK_REASONS for reason in reasons)
+                or any(
+                    not isinstance(reason, str) or reason not in BLOCK_REASONS
+                    for reason in reasons
+                )
                 or len(reasons) != len(set(reasons))
             ):
                 raise AWGProvisioningError("AWG client state contains invalid block reasons.")
