@@ -495,6 +495,41 @@ def resume_client(client_id: str) -> dict[str, str]:
         raise _awg_http_error(error) from error
 
 
+@app.post("/api/v1/clients/{client_id}/block", dependencies=[Depends(authenticated)])
+def block_client(client_id: str) -> dict[str, Any]:
+    validate_client_id(client_id)
+    try:
+        return awg_peer_client().block(client_id)
+    except AWGProvisioningError as error:
+        raise _awg_http_error(error) from error
+
+
+@app.post("/api/v1/clients/{client_id}/unblock", dependencies=[Depends(authenticated)])
+def unblock_client(client_id: str) -> dict[str, Any]:
+    validate_client_id(client_id)
+    try:
+        return awg_peer_client().unblock(client_id)
+    except AWGProvisioningError as error:
+        raise _awg_http_error(error) from error
+
+
+@app.post("/api/v1/clients/{client_id}/quota-block", dependencies=[Depends(authenticated)])
+def set_client_quota_block(
+    client_id: str, payload: dict[str, Any]
+) -> dict[str, Any]:
+    validate_client_id(client_id)
+    blocked = payload.get("blocked")
+    blocked_until = payload.get("blockedUntil")
+    if not isinstance(blocked, bool) or (
+        blocked and not isinstance(blocked_until, str)
+    ) or (not blocked and blocked_until is not None):
+        raise HTTPException(status_code=400, detail="Invalid quota block payload.")
+    try:
+        return awg_peer_client().set_quota_block(client_id, blocked, blocked_until)
+    except AWGProvisioningError as error:
+        raise _awg_http_error(error) from error
+
+
 @app.delete("/api/v1/clients/{client_id}", dependencies=[Depends(authenticated)])
 def revoke_client(client_id: str) -> dict[str, str]:
     validate_client_id(client_id)
