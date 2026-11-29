@@ -550,7 +550,7 @@ export function PeersSection() {
                             REKEY
                           </Button>
                           <Button
-                            disabled={peerBusy !== null || peer.status !== "active"}
+                            disabled={peerBusy !== null}
                             onClick={() => void toggleInternetBlock(peer)}
                             size="small"
                             variant="quiet"
