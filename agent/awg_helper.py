@@ -447,6 +447,18 @@ class AWGPeerManager:
                 raise AWGProvisioningError("AWG client state has an invalid address.") from error
             if not isinstance(address, ipaddress.IPv4Address):
                 raise AWGProvisioningError("AWG client state address must be IPv4.")
+            reasons = record.get("blockReasons", [])
+            if (
+                not isinstance(reasons, list)
+                or any(reason not in BLOCK_REASONS for reason in reasons)
+                or len(reasons) != len(set(reasons))
+            ):
+                raise AWGProvisioningError("AWG client state contains invalid block reasons.")
+            expiry = record.get("dailyQuotaBlockedUntil")
+            if expiry is not None and not isinstance(expiry, str):
+                raise AWGProvisioningError("AWG client state contains an invalid quota expiry.")
+            if "daily_quota" in reasons and not expiry:
+                raise AWGProvisioningError("Daily quota block is missing its expiry.")
             if str(address) in addresses:
                 raise AWGProvisioningError("AWG client state contains duplicate addresses.")
             addresses.add(str(address))
@@ -777,7 +789,6 @@ class AWGPeerManager:
             }
 
     def list_clients(self) -> list[dict[str, Any]]:
-        self.maintain_policy()
         with self._locked():
             state, _state_bytes, _state_stat = self._read_state()
             clients = []
