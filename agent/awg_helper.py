@@ -936,6 +936,24 @@ class AWGPeerManager:
             state, _state_bytes, state_stat = self._read_state()
             record = self._client(client_id, state)
             reasons = set(record.get("blockReasons", []))
+            current_blocked = reason in reasons
+            current_expiry = record.get("dailyQuotaBlockedUntil")
+            if (
+                current_blocked == blocked
+                and (
+                    reason != "daily_quota"
+                    or not blocked
+                    or current_expiry == blocked_until
+                )
+                and not (not blocked and current_expiry is not None)
+            ):
+                return {
+                    "clientId": client_id,
+                    "blocked": bool(reasons),
+                    "blockReasons": sorted(reasons),
+                    "blockedUntil": current_expiry if "daily_quota" in reasons else None,
+                    "internetAccess": "blocked" if reasons else "allowed",
+                }
             if blocked:
                 reasons.add(reason)
             else:
