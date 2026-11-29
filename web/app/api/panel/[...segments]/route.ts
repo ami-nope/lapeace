@@ -19,7 +19,7 @@ function isAllowed(method: Method, segments: string[]): boolean {
   if (method === "POST" && path === "clients") return true;
   if (
     method === "POST" &&
-    /^clients\/[a-f0-9]{64}\/(pause|resume|regenerate)$/.test(path)
+    /^clients\/[a-f0-9]{64}\/(pause|resume|regenerate|block|unblock|quota-block)$/.test(path)
   ) {
     return true;
   }
