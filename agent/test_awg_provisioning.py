@@ -147,6 +147,10 @@ def test_list_clients_exposes_managed_metadata_without_private_keys(tmp_path):
             "label": "phone",
             "address": "10.66.67.3/32",
             "status": "active",
+            "blocked": False,
+            "blockReasons": [],
+            "blockedUntil": None,
+            "internetAccess": "allowed",
         }
     ]
     assert "privateKey" not in str(clients)
@@ -327,3 +331,44 @@ def test_generated_peer_config_never_contains_existing_peer_secrets(tmp_path):
     assert EXISTING_PUBLIC not in exported
     assert EXISTING_PRESHARED_KEY not in exported
     assert SERVER_PRIVATE not in exported
+
+
+
+def test_manual_and_quota_blocks_are_independent_and_keep_peer_active(tmp_path):
+    manager = make_manager(tmp_path, FakeAWG())
+    created = manager.create("phone")
+    manager._apply_policy_firewall = lambda _state: None
+    client_id = created["clientId"]
+    expiry = "2099-01-01T00:00:00+05:30"
+
+    manual = manager.set_manual_block(client_id, True)
+    assert manual["blockReasons"] == ["manual"]
+    assert manager._read_state()[0]["clients"][client_id]["status"] == "active"
+
+    quota = manager.set_daily_quota_block(client_id, True, expiry)
+    assert quota["blockReasons"] == ["daily_quota", "manual"]
+
+    after_manual_clear = manager.set_manual_block(client_id, False)
+    assert after_manual_clear["blockReasons"] == ["daily_quota"]
+    assert after_manual_clear["blockedUntil"] == expiry
+
+    after_quota_clear = manager.set_daily_quota_block(client_id, False, None)
+    assert after_quota_clear["blockReasons"] == []
+    assert after_quota_clear["internetAccess"] == "allowed"
+    assert manager._read_state()[0]["clients"][client_id]["status"] == "active"
+
+
+def test_expired_daily_quota_block_is_cleared_without_clearing_manual_block(tmp_path):
+    manager = make_manager(tmp_path, FakeAWG())
+    created = manager.create("phone")
+    manager._apply_policy_firewall = lambda _state: None
+    client_id = created["clientId"]
+
+    manager.set_manual_block(client_id, True)
+    manager.set_daily_quota_block(client_id, True, "2000-01-01T00:00:00+00:00")
+    manager.maintain_policy()
+
+    client = manager.list_clients()[0]
+    assert client["blocked"] is True
+    assert client["blockReasons"] == ["manual"]
+    assert client["blockedUntil"] is None
