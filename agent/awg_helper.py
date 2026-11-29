@@ -1108,6 +1108,12 @@ class AWGPeerManager:
                 "status": record["status"],
                 "createdAt": record.get("createdAt", _iso_now()),
                 "updatedAt": _iso_now(),
+                "blockReasons": list(record.get("blockReasons", [])),
+                **(
+                    {"dailyQuotaBlockedUntil": record["dailyQuotaBlockedUntil"]}
+                    if record.get("dailyQuotaBlockedUntil")
+                    else {}
+                ),
             }
             if record["status"] == "active":
                 config_after = _append_peer(
