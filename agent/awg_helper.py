@@ -28,6 +28,7 @@ AWG_CONFIG_PATH = Path("/etc/amnezia/amneziawg/awg1.conf")
 AWG_STATE_PATH = Path("/var/lib/lapeace-awg/clients.json")
 LEGACY_STATE_PATH = Path("/var/lib/lapeace-agent/awg-clients.json")
 AWG_EXECUTABLE = "/usr/bin/awg"
+WARP_EXECUTABLE = "/usr/local/sbin/warp"
 AGENT_USERNAME = "lapeace-agent"
 MAX_FRAME_BYTES = 16_384
 MAX_RESPONSE_BYTES = 262_144
@@ -36,6 +37,7 @@ CLIENT_ID_PATTERN = re.compile(r"^[a-f0-9]{64}$")
 LABEL_PATTERN = re.compile(r"^[A-Za-z0-9 _.-]{1,48}$")
 INTERFACE_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
 OBFUSCATION_OPTIONS = {"jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4"}
+WARP_ACTIONS = {"restart", "on", "off", "status"}
 CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
 AWGNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
@@ -369,6 +371,27 @@ class AWGPeerManager:
         if result.returncode != 0:
             raise AWGProvisioningError("AmneziaWG command failed.")
         return result.stdout.strip()
+
+    def warp(self, action: str) -> str:
+        if action not in WARP_ACTIONS:
+            raise AWGProvisioningError("Unsupported WARP action.")
+        try:
+            result = self.command_runner(
+                [WARP_EXECUTABLE, action],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=COMMAND_TIMEOUT_SECONDS,
+                shell=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise AWGProvisioningError("WARP command could not be completed.") from error
+        if result.returncode != 0:
+            raise AWGProvisioningError("WARP command failed.")
+        output = "\n".join(
+            part.strip() for part in (result.stdout, result.stderr) if part.strip()
+        )
+        return output
 
     def _read_config(self) -> tuple[str, os.stat_result]:
         try:
@@ -1513,6 +1536,7 @@ def _dispatch(manager: AWGPeerManager, request: dict[str, Any]) -> Any:
         "set_limits": {
             "operation", "clientId", "uploadLimitBps", "downloadLimitBps"
         },
+        "warp": {"operation", "action"},
     }
     if not isinstance(operation, str) or operation not in fields:
         raise AWGProvisioningError("Unsupported helper operation.")
@@ -1526,6 +1550,12 @@ def _dispatch(manager: AWGPeerManager, request: dict[str, Any]) -> Any:
         if not isinstance(label, str) or not LABEL_PATTERN.fullmatch(label):
             raise AWGProvisioningError("Client label contains invalid characters.")
         return manager.create(label)
+
+    if operation == "warp":
+        action = request["action"]
+        if not isinstance(action, str) or action not in WARP_ACTIONS:
+            raise AWGProvisioningError("Unsupported WARP action.")
+        return manager.warp(action)
 
     client_id = request["clientId"]
     if not isinstance(client_id, str) or not CLIENT_ID_PATTERN.fullmatch(client_id):

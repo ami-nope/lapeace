@@ -197,6 +197,14 @@ class AWGPeerClient:
             downloadLimitBps=download_limit_bps,
         )
 
+    def warp(self, action: str) -> str:
+        if action not in {"restart", "on", "off", "status"}:
+            raise AWGProvisioningError("Unsupported WARP action.")
+        result = self._request("warp", action=action)
+        if not isinstance(result, str):
+            raise AWGProvisioningError("AWG helper returned invalid WARP output.")
+        return result
+
     def pause(self, client_id: str) -> dict[str, str]:
         self._validate_client_id(client_id)
         return self._request("pause", clientId=client_id)

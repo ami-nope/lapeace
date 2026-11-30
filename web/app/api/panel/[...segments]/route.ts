@@ -24,6 +24,7 @@ function isAllowed(method: Method, segments: string[]): boolean {
   if (method === "GET" && path === "clients") return true;
   if (method === "POST" && path === "clients") return true;
   if (method === "POST" && path === "policies") return true;
+  if (method === "POST" && path === "warp") return true;
   if (
     method === "POST" &&
     /^clients\/[a-f0-9]{64}\/(pause|resume|regenerate|block|unblock|quota-block)$/.test(path)
@@ -514,6 +515,9 @@ async function proxy(
   }
 
   const { segments } = await context.params;
+  if (segments.join("/") === "warp" && session.role !== "admin") {
+    return NextResponse.json({ error: "Administrator access required." }, { status: 403 });
+  }
   if (method === "POST" && segments.join("/") === "policies") {
     if (session.role !== "admin") {
       return NextResponse.json({ error: "Administrator access required." }, { status: 403 });

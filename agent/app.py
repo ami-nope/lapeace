@@ -11,7 +11,7 @@ import re
 import tempfile
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
@@ -82,6 +82,10 @@ class ClientPolicy(BaseModel):
 
 class ClientPoliciesRequest(BaseModel):
     policies: list[ClientPolicy] = Field(max_length=500)
+
+
+class WarpRequest(BaseModel):
+    action: Literal["restart", "on", "off", "status"] = "restart"
 
 
 def settings() -> tuple[str, Path, str]:
@@ -681,6 +685,14 @@ def snapshot() -> dict[str, Any]:
 @app.get("/api/v1/events", dependencies=[Depends(authenticated)])
 def events() -> list[dict[str, Any]]:
     return []
+
+
+@app.post("/api/v1/warp", dependencies=[Depends(authenticated)])
+def warp_control(payload: WarpRequest) -> dict[str, str]:
+    try:
+        return {"action": payload.action, "output": awg_peer_client().warp(payload.action)}
+    except AWGProvisioningError as error:
+        raise _awg_http_error(error) from error
 
 
 @app.post(

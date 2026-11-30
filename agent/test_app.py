@@ -288,6 +288,23 @@ def test_agent_operations_require_auth_and_unconfigured_peer_ops_fail_closed(
     assert client.post("/api/v1/exec", headers=headers).status_code == 404
 
 
+def test_warp_control_requires_authentication_and_uses_fixed_actions(monkeypatch):
+    monkeypatch.setenv("PANEL_API_TOKEN", TOKEN)
+    client = TestClient(app)
+    assert client.post("/api/v1/warp", json={"action": "status"}).status_code == 401
+
+    class StubManager:
+        def warp(self, action):
+            return f"{action} ok"
+
+    monkeypatch.setattr("app.awg_peer_client", StubManager)
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    response = client.post("/api/v1/warp", json={"action": "status"}, headers=headers)
+    assert response.status_code == 200
+    assert response.json() == {"action": "status", "output": "status ok"}
+    assert client.post("/api/v1/warp", json={"action": "exec id"}, headers=headers).status_code == 422
+
+
 def test_peer_lifecycle_endpoints_require_authentication(monkeypatch):
     monkeypatch.setenv("PANEL_API_TOKEN", TOKEN)
     client = TestClient(app)

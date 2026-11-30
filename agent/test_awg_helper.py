@@ -1,11 +1,12 @@
 import json
 import socket
 import struct
+from types import SimpleNamespace
 
 import pytest
 
 import awg_provisioning as provisioning
-from awg_helper import AWGProvisioningError, _dispatch, _handle_connection
+from awg_helper import AWGPeerManager, AWGProvisioningError, WARP_EXECUTABLE, _dispatch, _handle_connection
 
 
 class StubManager:
@@ -31,6 +32,9 @@ class StubManager:
             "blocked": blocked,
             "blockedUntil": blocked_until,
         }
+
+    def warp(self, action):
+        return f"warp {action} output"
 
 
 def test_helper_allows_only_explicit_operations_and_fields():
@@ -175,3 +179,29 @@ def test_helper_dispatches_only_explicit_internet_block_operations():
             manager,
             {"operation": "block", "clientId": client_id, "blocked": True},
         )
+
+
+def test_helper_allows_only_fixed_warp_actions():
+    manager = StubManager()
+
+    assert _dispatch(manager, {"operation": "warp", "action": "status"}) == "warp status output"
+    for action in ("restart", "on", "off"):
+        assert _dispatch(manager, {"operation": "warp", "action": action}) == f"warp {action} output"
+    with pytest.raises(AWGProvisioningError, match="Unsupported WARP"):
+        _dispatch(manager, {"operation": "warp", "action": "sh -c id"})
+    with pytest.raises(AWGProvisioningError, match="fields"):
+        _dispatch(manager, {"operation": "warp", "action": "status", "command": "id"})
+
+
+def test_manager_runs_only_the_fixed_warp_executable():
+    manager = AWGPeerManager.__new__(AWGPeerManager)
+    calls = []
+
+    def runner(command, **kwargs):
+        calls.append((command, kwargs))
+        return SimpleNamespace(returncode=0, stdout="status output\n", stderr="")
+
+    manager.command_runner = runner
+    assert manager.warp("status") == "status output"
+    assert calls[0][0] == [WARP_EXECUTABLE, "status"]
+    assert calls[0][1]["shell"] is False
