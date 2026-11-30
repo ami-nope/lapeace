@@ -20,7 +20,7 @@ function isManagedPeerValue(value: unknown): value is ManagedPeer {
     (record.blockReasons === undefined ||
       (Array.isArray(record.blockReasons) &&
         record.blockReasons.every((reason) =>
-          ["manual", "daily_quota", "monthly_quota"].includes(String(reason)),
+          ["manual", "daily_quota", "monthly_quota", "plan_quota"].includes(String(reason)),
         ))) &&
     (record.blockedUntil === undefined ||
       record.blockedUntil === null ||
@@ -66,7 +66,7 @@ export function restrictionLabel(peer: ManagedPeer): string {
 
 export function userRestrictionLabel(
   internetAccess: "allowed" | "blocked",
-  blockReasons: ("manual" | "daily_quota" | "monthly_quota")[] | undefined,
+  blockReasons: ("manual" | "daily_quota" | "monthly_quota" | "plan_quota")[] | undefined,
 ): string {
   const reasons = blockReasons ?? [];
   if (internetAccess !== "blocked" && reasons.length === 0) {
@@ -76,6 +76,7 @@ export function userRestrictionLabel(
   if (reasons[0] === "manual") return "MANUALLY BLOCKED";
   if (reasons[0] === "daily_quota") return "DAILY QUOTA REACHED";
   if (reasons[0] === "monthly_quota") return "MONTHLY QUOTA REACHED";
+  if (reasons[0] === "plan_quota") return "PLAN DATA USED";
   return "INTERNET ACCESS BLOCKED";
 }
 

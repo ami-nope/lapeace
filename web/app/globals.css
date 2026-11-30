@@ -4,15 +4,15 @@
 
 :root {
   color-scheme: dark;
-  --bg: #090d0a;
-  --surface: #111813;
-  --surface-raised: #151e17;
-  --text: #c5d5c7;
-  --green: #65d98a;
-  --amber: #d8a64e;
-  --muted: #718276;
-  --border: #26382b;
-  --red: #d67668;
+  --bg: #071013;
+  --surface: #0b191c;
+  --surface-raised: #102327;
+  --text: #d7f7f2;
+  --green: #61f3d5;
+  --amber: #d8b66b;
+  --muted: #79a6a8;
+  --border: #174048;
+  --red: #ef8f8b;
   --font-mono: "IBM Plex Mono", "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
 }
 
@@ -53,8 +53,8 @@ input:focus-visible {
 
 .terminal-grid {
   background-image:
-    linear-gradient(rgba(67, 93, 72, 0.11) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(67, 93, 72, 0.11) 1px, transparent 1px);
+    linear-gradient(rgba(57, 137, 137, 0.14) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(57, 137, 137, 0.14) 1px, transparent 1px);
   background-size: 32px 32px;
 }
 

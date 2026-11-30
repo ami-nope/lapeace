@@ -33,7 +33,7 @@ export function LoginForm() {
         setError(result.error ?? "Authentication failed.");
         return;
       }
-      router.replace("/");
+      router.replace("/overview");
       router.refresh();
     } catch {
       setError("Authentication endpoint unavailable.");
@@ -51,7 +51,7 @@ export function LoginForm() {
       >
         <div className="flex items-center justify-between border-b border-[#26382b] px-4 py-3">
           <div className="flex items-center gap-2 text-[10px] tracking-[0.12em] text-[#c5d5c7]">
-            <span className="text-[#65d98a]">AMII</span>
+            <span className="text-[#61f3d5]">LAPEACE</span>
             <span className="text-[#718276]">//</span>
             <span>NETWORK CONTROL</span>
           </div>

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import type { DataPlanId } from "@/lib/razorpay";
 
@@ -18,6 +19,7 @@ export function RazorpayCheckout({
   planId: DataPlanId;
   planName: string;
 }) {
+  const router = useRouter();
   const [scriptReady, setScriptReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -68,7 +70,7 @@ export function RazorpayCheckout({
         name: "LaPeace",
         description: planName,
         order_id: orderResult.order_id,
-        theme: { color: "#65d98a" },
+        theme: { color: "#61f3d5" },
         modal: {
           ondismiss: () => {
             setBusy(false);
@@ -91,6 +93,9 @@ export function RazorpayCheckout({
                 ? "Payment verified. Your data pass is ready for activation."
                 : verification.error ?? "Payment verification failed.",
             );
+            if (verificationResponse.ok && verification.verified) {
+              router.replace("/billing/success");
+            }
           } catch {
             setMessage("Payment verification service is unavailable.");
           } finally {

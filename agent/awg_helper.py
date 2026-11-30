@@ -289,7 +289,7 @@ def _iso_now() -> str:
 
 
 POLICY_CHAIN = "LAPEACE_CLIENT_POLICY"
-BLOCK_REASONS = {"manual", "daily_quota", "monthly_quota"}
+BLOCK_REASONS = {"manual", "daily_quota", "monthly_quota", "plan_quota"}
 POLICY_TC_PREF = "49100"
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -1533,6 +1533,7 @@ def _dispatch(manager: AWGPeerManager, request: dict[str, Any]) -> Any:
         "set_monthly_quota_block": {
             "operation", "clientId", "blocked", "blockedMonth"
         },
+        "set_plan_quota_block": {"operation", "clientId", "blocked"},
         "set_limits": {
             "operation", "clientId", "uploadLimitBps", "downloadLimitBps"
         },
@@ -1594,6 +1595,11 @@ def _dispatch(manager: AWGPeerManager, request: dict[str, Any]) -> Any:
                 "Monthly quota block period must be a month or null."
             )
         return manager.set_monthly_quota_block(client_id, blocked, blocked_month)
+    if operation == "set_plan_quota_block":
+        blocked = request["blocked"]
+        if not isinstance(blocked, bool):
+            raise AWGProvisioningError("Plan quota block state must be a boolean.")
+        return manager.set_block_reason(client_id, "plan_quota", blocked)
     if operation == "set_limits":
         upload = request["uploadLimitBps"]
         download = request["downloadLimitBps"]

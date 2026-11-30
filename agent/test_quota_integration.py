@@ -53,12 +53,23 @@ class PolicyHelper:
         else:
             self.reasons.discard("monthly_quota")
 
+    def set_plan_quota_block(self, peer_id: str, blocked: bool):
+        self.calls.append(("plan", blocked, None))
+        if blocked:
+            self.reasons.add("plan_quota")
+        else:
+            self.reasons.discard("plan_quota")
 
-def policy(peer_id: str, baseline_date: str, *, daily=25, monthly=None):
+
+def policy(peer_id: str, baseline_date: str, *, daily=25, monthly=None, plan=None):
     return {
         "peerId": peer_id,
         "dailyQuotaBytes": daily,
         "monthlyQuotaBytes": monthly,
+        "planQuotaBytes": plan,
+        "planBaselineUploadBytes": 0,
+        "planBaselineDownloadBytes": 0,
+        "planBaselineDate": baseline_date,
         "uploadLimitBps": None,
         "downloadLimitBps": None,
         "dailyBaselineUploadBytes": 10,
@@ -167,3 +178,37 @@ def test_actual_monitor_deltas_enforce_monthly_quota(monkeypatch, tmp_path):
         "2026-11",
     )
     assert helper.reasons == {"manual", "monthly_quota"}
+
+
+def test_actual_monitor_deltas_enforce_one_time_plan_quota(monkeypatch, tmp_path):
+    public = public_key(10)
+    peer_id = hashlib.sha256(public.encode()).hexdigest()
+    state_path = tmp_path / "usage.json"
+    policy_path = tmp_path / "policies.json"
+    first = datetime(2026, 11, 29, 18, 30, tzinfo=timezone.utc)
+    second = first + timedelta(seconds=10)
+    monitor = UsageMonitor(
+        "awg1",
+        state_path,
+        command_runner=DumpRunner([
+            awg_dump(public, 100, 100),
+            awg_dump(public, 140, 100),
+        ]),
+    )
+    monitor.sample(sampled_at=first)
+    monitor.sample(sampled_at=second)
+    monkeypatch.setenv("MONITOR_STATE_FILE", str(state_path))
+    monkeypatch.setenv("CLIENT_POLICY_STATE_FILE", str(policy_path))
+    agent_app._write_policy_state([
+        policy(peer_id, "2026-11-30", daily=None, monthly=None, plan=25),
+    ])
+    helper = PolicyHelper()
+    monkeypatch.setattr(agent_app, "awg_peer_client", lambda: helper)
+
+    asyncio.run(agent_app.evaluate_quota_policies(now=second))
+    assert [call for call in helper.calls if call[0] == "plan"][-1] == (
+        "plan",
+        True,
+        None,
+    )
+    assert helper.reasons == {"manual", "plan_quota"}

@@ -66,6 +66,12 @@ class AddPeerRequest(BaseModel):
 
 class ClientPolicy(BaseModel):
     peer_id: str = Field(alias="peerId", pattern=r"^[a-f0-9]{64}$")
+    plan_id: str | None = Field(default=None, alias="planId")
+    plan_quota_bytes: int | None = Field(default=None, alias="planQuotaBytes", ge=1)
+    plan_baseline_upload_bytes: int = Field(default=0, alias="planBaselineUploadBytes", ge=0)
+    plan_baseline_download_bytes: int = Field(default=0, alias="planBaselineDownloadBytes", ge=0)
+    plan_baseline_date: str = Field(default="1970-01-01", alias="planBaselineDate", pattern=r"^\d{4}-\d{2}-\d{2}$")
+    emergency_quota_bytes: int | None = Field(default=None, alias="emergencyQuotaBytes", ge=1)
     daily_quota_bytes: int | None = Field(default=None, alias="dailyQuotaBytes", ge=1)
     monthly_quota_bytes: int | None = Field(default=None, alias="monthlyQuotaBytes", ge=1)
     upload_limit_bps: int | None = Field(default=None, alias="uploadLimitBps", ge=1)
@@ -139,18 +145,27 @@ def _read_policy_state() -> dict[str, Any]:
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise RuntimeError("Client policy state contains an invalid baseline.")
             raw[name] = value
-        for name in ("dailyQuotaBytes", "monthlyQuotaBytes", "uploadLimitBps", "downloadLimitBps"):
+        for name in (
+            "planQuotaBytes",
+            "emergencyQuotaBytes",
+            "dailyQuotaBytes", "monthlyQuotaBytes", "uploadLimitBps", "downloadLimitBps",
+        ):
             value = raw.get(name)
             if value is not None and (
                 isinstance(value, bool) or not isinstance(value, int) or value < 1
             ):
                 raise RuntimeError("Client policy state contains an invalid policy value.")
-        for name in ("dailyBaselineDate", "monthlyBaselineDate"):
+        for name in ("dailyBaselineDate", "monthlyBaselineDate", "planBaselineDate"):
             value = raw.get(name, raw.get("dailyBaselineDate"))
             try:
                 date.fromisoformat(value)
             except (TypeError, ValueError) as error:
                 raise RuntimeError("Client policy state contains an invalid date.") from error
+            raw[name] = value
+        for name in ("planBaselineUploadBytes", "planBaselineDownloadBytes"):
+            value = raw.get(name, 0)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise RuntimeError("Client policy state contains an invalid baseline.")
             raw[name] = value
         normalized.append(raw)
     payload["policies"] = normalized
@@ -230,6 +245,40 @@ def _monthly_usage(peer: dict[str, Any], policy: dict[str, Any], today: date) ->
     return total
 
 
+def _plan_usage(peer: dict[str, Any], policy: dict[str, Any], today: date) -> int | None:
+    """Return observed usage since a one-time plan was assigned."""
+    history = {
+        entry["date"]: entry
+        for entry in peer.get("usageHistory", [])
+        if isinstance(entry, dict) and isinstance(entry.get("date"), str)
+    }
+    try:
+        baseline_date = date.fromisoformat(policy.get("planBaselineDate", "1970-01-01"))
+    except (TypeError, ValueError):
+        return None
+    if baseline_date > today:
+        return None
+    total = 0
+    cursor = baseline_date
+    while cursor <= today:
+        entry = history.get(cursor.isoformat())
+        if not entry:
+            return None
+        upload = entry.get("uploadBytes")
+        download = entry.get("downloadBytes")
+        if (
+            isinstance(upload, bool) or not isinstance(upload, int) or upload < 0 or
+            isinstance(download, bool) or not isinstance(download, int) or download < 0
+        ):
+            return None
+        if cursor == baseline_date:
+            upload = max(0, upload - policy.get("planBaselineUploadBytes", 0))
+            download = max(0, download - policy.get("planBaselineDownloadBytes", 0))
+        total += upload + download
+        cursor += timedelta(days=1)
+    return total
+
+
 async def evaluate_quota_policies(now: datetime | None = None) -> None:
     policies = _read_policy_state()["policies"]
     if not policies:
@@ -255,6 +304,7 @@ async def evaluate_quota_policies(now: datetime | None = None) -> None:
         peer_id = policy["peerId"]
         daily_quota = policy.get("dailyQuotaBytes")
         monthly_quota = policy.get("monthlyQuotaBytes")
+        plan_quota = policy.get("planQuotaBytes")
         try:
             client.set_limits(
                 peer_id,
@@ -265,6 +315,8 @@ async def evaluate_quota_policies(now: datetime | None = None) -> None:
                 client.set_quota_block(peer_id, False, None)
             if monthly_quota is None:
                 client.set_monthly_quota_block(peer_id, False, None)
+            if plan_quota is None and hasattr(client, "set_plan_quota_block"):
+                client.set_plan_quota_block(peer_id, False)
             peer = peers.get(peer_id)
             if peer is None:
                 continue
@@ -298,6 +350,10 @@ async def evaluate_quota_policies(now: datetime | None = None) -> None:
                         monthly_reached,
                         current.strftime("%Y-%m") if monthly_reached else None,
                     )
+            if plan_quota is not None:
+                plan_usage = _plan_usage(peer, policy, current.date())
+                if plan_usage is not None:
+                    client.set_plan_quota_block(peer_id, plan_usage >= plan_quota)
         except AWGClientNotFound:
             continue
 

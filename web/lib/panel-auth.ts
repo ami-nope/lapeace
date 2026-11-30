@@ -12,7 +12,7 @@ export async function requirePanelSession() {
 export async function requireAdminSession() {
   const session = await requirePanelSession();
   if (session.role !== "admin") {
-    redirect("/");
+    redirect("/overview");
   }
   return session;
 }

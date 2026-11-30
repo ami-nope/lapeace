@@ -1,32 +1,49 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import Razorpay from "razorpay";
+import { PLAN_CATALOG } from "@/lib/plans";
 
 export const RAZORPAY_CURRENCY = "INR";
 
 export const DATA_PLANS = {
-  data_10gb: {
-    id: "data_10gb",
-    name: "10 GB data pass",
-    amountPaise: 12_000,
-    label: "₹120",
-    quota: "10 GB",
-    speed: "5 Mbps up / down",
+  spark: {
+    ...PLAN_CATALOG.spark,
+    amountPaise: PLAN_CATALOG.spark.pricePaise,
+    label: PLAN_CATALOG.spark.priceLabel,
+    quota: PLAN_CATALOG.spark.quotaLabel,
+    speed: "10 Mbps up / down",
   },
-  data_30gb: {
-    id: "data_30gb",
-    name: "30 GB data pass",
-    amountPaise: 30_000,
-    label: "₹300",
-    quota: "30 GB",
-    speed: "5 Mbps up / down",
+  blaze: {
+    ...PLAN_CATALOG.blaze,
+    amountPaise: PLAN_CATALOG.blaze.pricePaise,
+    label: PLAN_CATALOG.blaze.priceLabel,
+    quota: PLAN_CATALOG.blaze.quotaLabel,
+    speed: "10 Mbps up / down",
   },
-  data_50gb: {
-    id: "data_50gb",
-    name: "50 GB data pass",
-    amountPaise: 60_000,
-    label: "₹600",
-    quota: "50 GB",
-    speed: "5 Mbps up / down",
+  nova: {
+    ...PLAN_CATALOG.nova,
+    amountPaise: PLAN_CATALOG.nova.pricePaise,
+    label: PLAN_CATALOG.nova.priceLabel,
+    quota: PLAN_CATALOG.nova.quotaLabel,
+    speed: "15 Mbps down / 10 Mbps up",
+  },
+} as const;
+
+export const SUBSCRIPTION_PLANS = {
+  orbit: {
+    ...PLAN_CATALOG.orbit,
+    amountMonthly: 350,
+    monthlyQuota: PLAN_CATALOG.orbit.quotaLabel,
+    dailyQuota: "3 GB / day",
+    emergencyData: "10 GB emergency",
+    speed: "up to 13 Mbps",
+  },
+  zenith: {
+    ...PLAN_CATALOG.zenith,
+    amountMonthly: 500,
+    monthlyQuota: PLAN_CATALOG.zenith.quotaLabel,
+    dailyQuota: "5 GB / day",
+    emergencyData: "30 GB emergency",
+    speed: "up to 15 Mbps",
   },
 } as const;
 

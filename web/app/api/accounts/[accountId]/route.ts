@@ -3,6 +3,7 @@ import { AgentUsageError, baselineForPeer, getAgentUsageSnapshot } from "@/lib/a
 import { accountStoreFetch } from "@/lib/account-store";
 import { getRequestSession } from "@/lib/api-auth";
 import { isSameOrigin, hashPassword } from "@/lib/session";
+import { getPlan } from "@/lib/plans";
 
 type RouteContext = { params: Promise<{ accountId: string }> };
 
@@ -44,6 +45,32 @@ export async function PATCH(request: Request, context: RouteContext) {
   }
   if (password !== undefined) {
     Object.assign(updates, { passwordHash: hashPassword(password) });
+  }
+  if ("planId" in updates) {
+    const plan = getPlan(updates.planId);
+    if (updates.planId !== null && !plan) {
+      return jsonResponse({ error: "Unknown LaPeace plan." }, 400);
+    }
+    if (plan) {
+      Object.assign(updates, {
+        planId: plan.id,
+        planQuotaBytes: plan.planQuotaBytes,
+        dailyQuotaBytes: plan.dailyQuotaBytes,
+        monthlyQuotaBytes: plan.monthlyQuotaBytes,
+        emergencyQuotaBytes: plan.emergencyQuotaBytes,
+        emergencyClaimedMonth: null,
+        emergencyClaimedDate: null,
+        uploadLimitMbps: plan.uploadLimitMbps,
+        downloadLimitMbps: plan.downloadLimitMbps,
+      });
+    } else {
+      Object.assign(updates, {
+        planQuotaBytes: null,
+        emergencyQuotaBytes: null,
+        emergencyClaimedMonth: null,
+        emergencyClaimedDate: null,
+      });
+    }
   }
 
   const { accountId } = await context.params;

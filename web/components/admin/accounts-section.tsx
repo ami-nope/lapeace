@@ -8,12 +8,14 @@ import {
   formatQuota,
   quotaInput,
 } from "@/components/admin/format";
-import type { PortalAccount } from "@/lib/accounts";
+import type { PlanId, PortalAccount } from "@/lib/accounts";
+import { getPlan, PLAN_CATALOG } from "@/lib/plans";
 
 type AccountEditor = {
   id: string;
   username: string;
   peerId: string;
+  planId: PlanId | null;
   note: string;
   dailyQuota: string;
   monthlyQuota: string;
@@ -41,6 +43,7 @@ export function AccountsSection() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [peerId, setPeerId] = useState("");
+  const [planId, setPlanId] = useState<PlanId | null>(null);
   const [note, setNote] = useState("");
   const [dailyQuota, setDailyQuota] = useState("");
   const [monthlyQuota, setMonthlyQuota] = useState("");
@@ -62,9 +65,11 @@ export function AccountsSection() {
       username,
       password,
       peerId,
+      planId,
       note,
       dailyQuotaBytes: bytesFromGiB(dailyQuota),
       monthlyQuotaBytes: bytesFromGiB(monthlyQuota),
+      planQuotaBytes: planId ? getPlan(planId)?.planQuotaBytes ?? null : null,
       uploadLimitMbps: uploadLimit ? Number(uploadLimit) : null,
       downloadLimitMbps: downloadLimit ? Number(downloadLimit) : null,
       maxConcurrentConnections: connectionLimit
@@ -96,6 +101,7 @@ export function AccountsSection() {
       setUsername("");
       setPassword("");
       setPeerId("");
+      setPlanId(null);
       setNote("");
       setDailyQuota("");
       setMonthlyQuota("");
@@ -144,6 +150,7 @@ export function AccountsSection() {
       id: account.id,
       username: account.username,
       peerId: account.peerId,
+      planId: account.planId,
       note: account.note,
       dailyQuota: quotaInput(account.dailyQuotaBytes),
       monthlyQuota: quotaInput(account.monthlyQuotaBytes),
@@ -170,6 +177,7 @@ export function AccountsSection() {
     setBusy(true);
     const body = {
       note: editing.note,
+      planId: editing.planId,
       ...(editing.peerId !==
       accounts.find((account) => account.id === editing.id)?.peerId
         ? { peerId: editing.peerId }
@@ -214,6 +222,29 @@ export function AccountsSection() {
     }
   }
 
+  function applyCreatePlan(value: string) {
+    const selected = getPlan(value || null);
+    setPlanId(selected?.id ?? null);
+    if (!selected) return;
+    setDailyQuota(quotaInput(selected.dailyQuotaBytes));
+    setMonthlyQuota(quotaInput(selected.monthlyQuotaBytes));
+    setUploadLimit(selected.uploadLimitMbps.toString());
+    setDownloadLimit(selected.downloadLimitMbps.toString());
+  }
+
+  function applyEditorPlan(value: string) {
+    if (!editing) return;
+    const selected = getPlan(value || null);
+    setEditing({
+      ...editing,
+      planId: selected?.id ?? null,
+      dailyQuota: selected ? quotaInput(selected.dailyQuotaBytes) : editing.dailyQuota,
+      monthlyQuota: selected ? quotaInput(selected.monthlyQuotaBytes) : editing.monthlyQuota,
+      uploadLimit: selected ? selected.uploadLimitMbps.toString() : editing.uploadLimit,
+      downloadLimit: selected ? selected.downloadLimitMbps.toString() : editing.downloadLimit,
+    });
+  }
+
   async function deleteAccount(account: PortalAccount) {
     if (!window.confirm(`Permanently delete account ${account.username}?`))
       return;
@@ -245,7 +276,7 @@ export function AccountsSection() {
           </h1>
         </div>
         <p className="text-[9px] text-[#718276]">
-          {accounts.length} ACCOUNTS · DISPLAY-ONLY POLICY
+          {accounts.length} ACCOUNTS · PLAN + POLICY SYNCED
         </p>
       </section>
 
@@ -253,7 +284,7 @@ export function AccountsSection() {
         <div className="panel-heading">
           <span id="accounts-title">Portal accounts</span>
           <span className="text-[9px] text-[#718276]">
-            {accounts.length} ACCOUNTS · DISPLAY-ONLY POLICY
+            {accounts.length} ACCOUNTS · PLAN + POLICY SYNCED
           </span>
         </div>
         <div className="grid gap-3 p-3 xl:grid-cols-[minmax(0,1.1fr)_minmax(280px,0.9fr)]">
@@ -283,6 +314,11 @@ export function AccountsSection() {
                           <div className="text-[#c5d5c7]">
                             {account.username}
                           </div>
+                          <div className="mt-0.5 text-[9px] text-[#61f3d5]">
+                            {account.planId
+                              ? getPlan(account.planId)?.name ?? account.planId
+                              : "CUSTOM POLICY"}
+                          </div>
                           <div className="mt-0.5 max-w-48 truncate text-[9px] text-[#718276]">
                             {account.note || "NO NOTE"}
                           </div>
@@ -297,9 +333,19 @@ export function AccountsSection() {
                             {formatQuota(account.dailyQuotaBytes)} /{" "}
                             {formatQuota(account.monthlyQuotaBytes)}
                           </div>
+                          {account.planQuotaBytes !== null && (
+                            <div className="mt-0.5 text-[9px] text-[#61f3d5]">
+                              PLAN {formatQuota(account.planQuotaBytes)} ONE-TIME
+                            </div>
+                          )}
                           <div className="mt-0.5 text-[9px] text-[#718276]">
                             UP {account.uploadLimitMbps ?? "—"} / DOWN {account.downloadLimitMbps ?? "—"} Mbps
                           </div>
+                          {account.emergencyQuotaBytes !== null && (
+                            <div className="mt-0.5 text-[9px] text-[#61f3d5]">
+                              EMERGENCY {formatQuota(account.emergencyQuotaBytes)} RESERVE
+                            </div>
+                          )}
                           {accountUsage[account.id] && (
                             <div className="mt-1 text-[9px] text-[#718276]">
                               USED {formatQuota(accountUsage[account.id].todayBytes)} TODAY / {formatQuota(accountUsage[account.id].monthlyBytes)} MONTH
@@ -375,6 +421,21 @@ export function AccountsSection() {
                     CANCEL
                   </button>
                 </div>
+                <label className="block">
+                  <span className="mono-label mb-1 block">Assigned product plan</span>
+                  <select
+                    className="h-8 w-full border border-[#28585f] bg-[#071013] px-2 text-[10px] outline-none focus:border-[#61f3d5]"
+                    onChange={(event) => applyEditorPlan(event.target.value)}
+                    value={editing.planId ?? ""}
+                  >
+                    <option value="">CUSTOM POLICY</option>
+                    {Object.values(PLAN_CATALOG).map((plan) => (
+                      <option key={plan.id} value={plan.id}>
+                        {plan.name.toUpperCase()} · {plan.priceLabel} · {plan.quotaLabel}
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 <label className="block">
                   <span className="mono-label mb-1 block">
                     Assigned existing peer
@@ -556,6 +617,21 @@ export function AccountsSection() {
                 />
               </label>
             </div>
+            <label className="block">
+              <span className="mono-label mb-1 block">Assign product plan</span>
+              <select
+                className="h-8 w-full border border-[#28585f] bg-[#071013] px-2 text-[10px] outline-none focus:border-[#61f3d5]"
+                onChange={(event) => applyCreatePlan(event.target.value)}
+                value={planId ?? ""}
+              >
+                <option value="">CUSTOM POLICY</option>
+                {Object.values(PLAN_CATALOG).map((plan) => (
+                  <option key={plan.id} value={plan.id}>
+                    {plan.name.toUpperCase()} · {plan.priceLabel} · {plan.quotaLabel}
+                  </option>
+                ))}
+              </select>
+            </label>
             <label className="block">
               <span className="mono-label mb-1 block">
                 Assigned existing peer

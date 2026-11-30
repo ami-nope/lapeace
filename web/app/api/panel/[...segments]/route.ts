@@ -14,6 +14,7 @@ import {
   istDate,
   UsageTelemetryUnavailableError,
 } from "@/lib/usage-accounting";
+import { getPlan } from "@/lib/plans";
 
 type RouteContext = { params: Promise<{ segments: string[] }> };
 type Method = "GET" | "POST" | "DELETE";
@@ -130,8 +131,12 @@ async function userSummary(accountId: string): Promise<Response> {
     account: {
       status: "active" | "suspended";
       peerId: string;
+      planId: string | null;
       dailyQuotaBytes: number | null;
       monthlyQuotaBytes: number | null;
+      emergencyQuotaBytes: number | null;
+      emergencyClaimedMonth: string | null;
+      emergencyClaimedDate: string | null;
       usageAssignments: unknown;
     };
   };
@@ -197,14 +202,45 @@ async function userSummary(accountId: string): Promise<Response> {
   }
 
   try {
+    const sampledDate = istDate(snapshot.sampledAt);
+    const sampledMonth = sampledDate.slice(0, 7);
+    const emergencyMonthlyActive =
+      accountResult.account.emergencyQuotaBytes !== null &&
+      accountResult.account.emergencyClaimedMonth === sampledMonth;
+    const emergencyDailyActive =
+      emergencyMonthlyActive && accountResult.account.emergencyClaimedDate === sampledDate;
     const usage = calculateAccountUsage({
       assignments,
       snapshot,
-      dailyQuotaBytes: accountResult.account.dailyQuotaBytes,
-      monthlyQuotaBytes: accountResult.account.monthlyQuotaBytes,
+      dailyQuotaBytes:
+        accountResult.account.dailyQuotaBytes !== null && emergencyDailyActive
+          ? accountResult.account.dailyQuotaBytes + (accountResult.account.emergencyQuotaBytes ?? 0)
+          : accountResult.account.dailyQuotaBytes,
+      monthlyQuotaBytes:
+        accountResult.account.monthlyQuotaBytes !== null && emergencyMonthlyActive
+          ? accountResult.account.monthlyQuotaBytes + (accountResult.account.emergencyQuotaBytes ?? 0)
+          : accountResult.account.monthlyQuotaBytes,
     });
     const policy = await getAgentPeerPolicy(accountResult.account.peerId);
-    return NextResponse.json({ ...usage, ...policy }, {
+    const today = sampledDate;
+    const currentMonth = today.slice(0, 7);
+    const emergencyClaimedThisMonth =
+      accountResult.account.emergencyClaimedMonth === currentMonth;
+    const emergencyActiveToday =
+      emergencyClaimedThisMonth && accountResult.account.emergencyClaimedDate === today;
+    return NextResponse.json({
+      planId: accountResult.account.planId ?? null,
+      emergencyQuotaBytes: accountResult.account.emergencyQuotaBytes ?? null,
+      emergencyClaimedThisMonth,
+      emergencyActiveToday,
+      emergencyClaimAvailable:
+        accountResult.account.emergencyQuotaBytes !== null &&
+        !emergencyClaimedThisMonth &&
+        accountResult.account.dailyQuotaBytes !== null &&
+        usage.todayBytes >= accountResult.account.dailyQuotaBytes,
+      ...usage,
+      ...policy,
+    }, {
       headers: { "Cache-Control": "no-store" },
     });
   } catch (error) {
@@ -216,6 +252,61 @@ async function userSummary(accountId: string): Promise<Response> {
     }
     throw error;
   }
+}
+
+async function claimEmergencyData(accountId: string): Promise<Response> {
+  let profileResponse: Response;
+  try {
+    profileResponse = await accountStoreFetch(
+      `internal/profile?id=${encodeURIComponent(accountId)}`,
+    );
+  } catch {
+    return NextResponse.json({ error: "Account store is unavailable." }, { status: 503 });
+  }
+  if (!profileResponse.ok) {
+    return NextResponse.json({ error: "Account is unavailable." }, { status: 401 });
+  }
+  const payload = (await profileResponse.json()) as { account?: Record<string, unknown> };
+  const account = payload.account;
+  const plan = getPlan(account?.planId);
+  if (!account || account.status !== "active" || !plan || plan.emergencyQuotaBytes === null || plan.dailyQuotaBytes === null) {
+    return NextResponse.json({ error: "Your plan does not include emergency data." }, { status: 409 });
+  }
+  const snapshot = await getAgentUsageSnapshot();
+  const assignments = account.usageAssignments;
+  if (!Array.isArray(assignments) || !assignments.every(isUsageAssignment)) {
+    return NextResponse.json({ error: "Account assignment data is invalid." }, { status: 503 });
+  }
+  const usage = calculateAccountUsage({
+    assignments,
+    snapshot,
+    dailyQuotaBytes: plan.dailyQuotaBytes,
+    monthlyQuotaBytes: plan.monthlyQuotaBytes,
+  });
+  const today = istDate(snapshot.sampledAt);
+  const month = today.slice(0, 7);
+  if (account.emergencyClaimedMonth === month) {
+    return NextResponse.json({ error: "Emergency data has already been claimed this month." }, { status: 409 });
+  }
+  if (usage.todayBytes < plan.dailyQuotaBytes) {
+    return NextResponse.json({ error: "Emergency data unlocks after your daily allowance is used." }, { status: 409 });
+  }
+  const response = await accountStoreFetch(
+    `internal/accounts/${encodeURIComponent(accountId)}`,
+    "PATCH",
+    { emergencyClaimedMonth: month, emergencyClaimedDate: today },
+  );
+  if (!response.ok) {
+    return NextResponse.json({ error: "Could not activate emergency data." }, { status: 503 });
+  }
+  const policySync = await syncClientPolicies();
+  if (!policySync.ok) {
+    return NextResponse.json(
+      { error: "Emergency claim recorded; VPN policy sync is pending." },
+      { status: 503 },
+    );
+  }
+  return NextResponse.json({ claimed: true, emergencyQuotaBytes: plan.emergencyQuotaBytes });
 }
 
 async function userAssignedPeer(accountId: string): Promise<string | Response> {
@@ -306,6 +397,8 @@ async function syncClientPolicies(): Promise<Response> {
       "id" in account && typeof account.id === "string" &&
       "peerId" in account && typeof account.peerId === "string" &&
       /^[a-f0-9]{64}$/.test(account.peerId) &&
+      "planId" in account &&
+      (account.planId === null || typeof account.planId === "string") &&
       "dailyQuotaBytes" in account &&
       (account.dailyQuotaBytes === null ||
         (typeof account.dailyQuotaBytes === "number" &&
@@ -316,6 +409,20 @@ async function syncClientPolicies(): Promise<Response> {
         (typeof account.monthlyQuotaBytes === "number" &&
           Number.isSafeInteger(account.monthlyQuotaBytes) &&
           account.monthlyQuotaBytes > 0)) &&
+      "planQuotaBytes" in account &&
+      (account.planQuotaBytes === null ||
+        (typeof account.planQuotaBytes === "number" &&
+          Number.isSafeInteger(account.planQuotaBytes) &&
+          account.planQuotaBytes > 0)) &&
+      "emergencyQuotaBytes" in account &&
+      (account.emergencyQuotaBytes === null ||
+        (typeof account.emergencyQuotaBytes === "number" &&
+          Number.isSafeInteger(account.emergencyQuotaBytes) &&
+          account.emergencyQuotaBytes > 0)) &&
+      "emergencyClaimedMonth" in account &&
+      (account.emergencyClaimedMonth === null || typeof account.emergencyClaimedMonth === "string") &&
+      "emergencyClaimedDate" in account &&
+      (account.emergencyClaimedDate === null || typeof account.emergencyClaimedDate === "string") &&
       "uploadLimitMbps" in account &&
       (account.uploadLimitMbps === null ||
         (typeof account.uploadLimitMbps === "number" &&
@@ -345,6 +452,12 @@ async function syncClientPolicies(): Promise<Response> {
 
   const policies: Array<{
     peerId: string;
+    planId: string | null;
+    planQuotaBytes: number | null;
+    planBaselineUploadBytes: number;
+    planBaselineDownloadBytes: number;
+    planBaselineDate: string;
+    emergencyQuotaBytes: number | null;
     dailyQuotaBytes: number | null;
     monthlyQuotaBytes: number | null;
     uploadLimitBps: number | null;
@@ -438,10 +551,30 @@ async function syncClientPolicies(): Promise<Response> {
     const monthlyBaselineIsAssignmentStart = baselineDate.slice(0, 7) === currentMonth;
     const toBps = (value: number | null): number | null =>
       value === null ? null : Math.round(value * 1_000_000);
+    const sampledDate = istDate(snapshot.sampledAt);
+    const emergencyActive =
+      account.emergencyQuotaBytes !== null &&
+      account.emergencyClaimedDate === sampledDate &&
+      account.emergencyClaimedMonth === sampledDate.slice(0, 7);
+    const emergencyMonthlyActive =
+      account.emergencyQuotaBytes !== null &&
+      account.emergencyClaimedMonth === sampledDate.slice(0, 7);
     policies.push({
       peerId: account.peerId,
-      dailyQuotaBytes: account.dailyQuotaBytes,
-      monthlyQuotaBytes: account.monthlyQuotaBytes,
+      planId: account.planId ?? null,
+      planQuotaBytes: account.planQuotaBytes ?? null,
+      planBaselineUploadBytes: activeAssignment.startUploadBytes,
+      planBaselineDownloadBytes: activeAssignment.startDownloadBytes,
+      planBaselineDate: istDate(activeAssignment.assignedAt),
+      emergencyQuotaBytes: account.emergencyQuotaBytes ?? null,
+      dailyQuotaBytes:
+        account.dailyQuotaBytes !== null && emergencyActive
+          ? account.dailyQuotaBytes + account.emergencyQuotaBytes
+          : account.dailyQuotaBytes,
+      monthlyQuotaBytes:
+        account.monthlyQuotaBytes !== null && emergencyMonthlyActive
+          ? account.monthlyQuotaBytes + (account.emergencyQuotaBytes ?? 0)
+          : account.monthlyQuotaBytes,
       uploadLimitBps: toBps(account.uploadLimitMbps),
       downloadLimitBps: toBps(account.downloadLimitMbps),
       dailyBaselineUploadBytes:
@@ -528,6 +661,9 @@ async function proxy(
   if (session.role === "user") {
     if (method === "GET" && segments.join("/") === "summary" && session.accountId) {
       return userSummary(session.accountId);
+    }
+    if (method === "POST" && segments.join("/") === "emergency" && session.accountId) {
+      return claimEmergencyData(session.accountId);
     }
     if (
       method === "GET" &&

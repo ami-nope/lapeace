@@ -8,6 +8,7 @@ import {
   validAssignmentBoundary,
   validOptionalInteger,
   validOptionalRate,
+  validPlanId,
   validScryptHash,
   validUsageBaseline,
   validUsername,
@@ -108,6 +109,10 @@ function validAccountPolicy(
 ): value is Record<string, unknown> & {
   dailyQuotaBytes: number | null;
   monthlyQuotaBytes: number | null;
+  planQuotaBytes: number | null;
+  emergencyQuotaBytes: number | null;
+  emergencyClaimedMonth: string | null;
+  emergencyClaimedDate: string | null;
   uploadLimitMbps: number | null;
   downloadLimitMbps: number | null;
   maxConcurrentConnections: number | null;
@@ -116,6 +121,12 @@ function validAccountPolicy(
   return (
     validOptionalInteger(value.dailyQuotaBytes, Number.MAX_SAFE_INTEGER) &&
     validOptionalInteger(value.monthlyQuotaBytes, Number.MAX_SAFE_INTEGER) &&
+    validOptionalInteger(value.planQuotaBytes, Number.MAX_SAFE_INTEGER) &&
+    validOptionalInteger(value.emergencyQuotaBytes, Number.MAX_SAFE_INTEGER) &&
+    (value.emergencyClaimedMonth === null ||
+      (typeof value.emergencyClaimedMonth === "string" && /^\d{4}-\d{2}$/.test(value.emergencyClaimedMonth))) &&
+    (value.emergencyClaimedDate === null ||
+      (typeof value.emergencyClaimedDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.emergencyClaimedDate))) &&
     validOptionalRate(value.uploadLimitMbps) &&
     validOptionalRate(value.downloadLimitMbps) &&
     validOptionalInteger(value.maxConcurrentConnections, 64) &&
@@ -129,9 +140,14 @@ function validAccountCreate(
   username: string;
   passwordHash: string;
   peerId: string;
+  planId?: AccountRecord["planId"];
   note: string;
   dailyQuotaBytes: number | null;
   monthlyQuotaBytes: number | null;
+  planQuotaBytes: number | null;
+  emergencyQuotaBytes: number | null;
+  emergencyClaimedMonth?: string | null;
+  emergencyClaimedDate?: string | null;
   uploadLimitMbps: number | null;
   downloadLimitMbps: number | null;
   maxConcurrentConnections: number | null;
@@ -152,6 +168,7 @@ function validAccountCreate(
     "assignmentBaseline" in value &&
     validUsageBaseline(value.assignmentBaseline) &&
     value.assignmentBaseline.peerId === value.peerId &&
+    (!("planId" in value) || value.planId === null || validPlanId(value.planId)) &&
     "note" in value &&
     typeof value.note === "string" &&
     value.note.length <= 240 &&
@@ -166,12 +183,17 @@ type AccountPatch = Partial<
     | "note"
     | "dailyQuotaBytes"
     | "monthlyQuotaBytes"
+    | "planQuotaBytes"
+    | "emergencyQuotaBytes"
+    | "emergencyClaimedMonth"
+    | "emergencyClaimedDate"
     | "uploadLimitMbps"
     | "downloadLimitMbps"
     | "maxConcurrentConnections"
     | "accessWindow"
     | "passwordHash"
     | "peerId"
+    | "planId"
   >
 > & { assignmentBoundary?: AssignmentBoundary };
 
@@ -185,12 +207,17 @@ function validAccountPatch(value: unknown): value is AccountPatch {
     "note",
     "dailyQuotaBytes",
     "monthlyQuotaBytes",
+    "planQuotaBytes",
+    "emergencyQuotaBytes",
+    "emergencyClaimedMonth",
+    "emergencyClaimedDate",
     "uploadLimitMbps",
     "downloadLimitMbps",
     "maxConcurrentConnections",
     "accessWindow",
     "passwordHash",
     "peerId",
+    "planId",
     "assignmentBoundary",
   ]);
   return (
@@ -205,6 +232,14 @@ function validAccountPatch(value: unknown): value is AccountPatch {
       validOptionalInteger(payload.dailyQuotaBytes, Number.MAX_SAFE_INTEGER)) &&
     (!("monthlyQuotaBytes" in payload) ||
       validOptionalInteger(payload.monthlyQuotaBytes, Number.MAX_SAFE_INTEGER)) &&
+    (!("planQuotaBytes" in payload) ||
+      validOptionalInteger(payload.planQuotaBytes, Number.MAX_SAFE_INTEGER)) &&
+    (!("emergencyQuotaBytes" in payload) ||
+      validOptionalInteger(payload.emergencyQuotaBytes, Number.MAX_SAFE_INTEGER)) &&
+    (!("emergencyClaimedMonth" in payload) || payload.emergencyClaimedMonth === null ||
+      (typeof payload.emergencyClaimedMonth === "string" && /^\d{4}-\d{2}$/.test(payload.emergencyClaimedMonth))) &&
+    (!("emergencyClaimedDate" in payload) || payload.emergencyClaimedDate === null ||
+      (typeof payload.emergencyClaimedDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(payload.emergencyClaimedDate))) &&
     (!("uploadLimitMbps" in payload) || validOptionalRate(payload.uploadLimitMbps)) &&
     (!("downloadLimitMbps" in payload) ||
       validOptionalRate(payload.downloadLimitMbps)) &&
@@ -215,6 +250,7 @@ function validAccountPatch(value: unknown): value is AccountPatch {
     (!("peerId" in payload) ||
       (typeof payload.peerId === "string" &&
         /^[a-f0-9]{64}$/.test(payload.peerId))) &&
+    (!("planId" in payload) || payload.planId === null || validPlanId(payload.planId)) &&
     (!("assignmentBoundary" in payload) ||
       ("peerId" in payload && validAssignmentBoundary(payload.assignmentBoundary))) &&
     (("peerId" in payload) === ("assignmentBoundary" in payload))
@@ -515,6 +551,28 @@ export class DynamicIpRegistry extends DurableObject<Env> {
     if (!stored) return undefined;
     return {
       ...stored,
+      planId: validPlanId(stored.planId) ? stored.planId : null,
+      planQuotaBytes:
+        typeof stored.planQuotaBytes === "number" &&
+        Number.isSafeInteger(stored.planQuotaBytes) &&
+        stored.planQuotaBytes > 0
+          ? stored.planQuotaBytes
+          : null,
+      emergencyQuotaBytes:
+        stored.emergencyQuotaBytes === null ||
+        (typeof stored.emergencyQuotaBytes === "number" &&
+          Number.isSafeInteger(stored.emergencyQuotaBytes) &&
+          stored.emergencyQuotaBytes > 0)
+          ? stored.emergencyQuotaBytes ?? null
+          : null,
+      emergencyClaimedMonth:
+        typeof stored.emergencyClaimedMonth === "string"
+          ? stored.emergencyClaimedMonth
+          : null,
+      emergencyClaimedDate:
+        typeof stored.emergencyClaimedDate === "string"
+          ? stored.emergencyClaimedDate
+          : null,
       usageAssignments: Array.isArray(stored.usageAssignments)
         ? stored.usageAssignments
         : [],
@@ -762,10 +820,15 @@ export class DynamicIpRegistry extends DurableObject<Env> {
         passwordHash: payload.passwordHash,
         authVersion: 0,
         peerId: payload.peerId,
+        planId: payload.planId ?? null,
         note: payload.note.trim(),
         status: "active",
         dailyQuotaBytes: payload.dailyQuotaBytes,
         monthlyQuotaBytes: payload.monthlyQuotaBytes,
+        planQuotaBytes: payload.planQuotaBytes,
+        emergencyQuotaBytes: payload.emergencyQuotaBytes,
+        emergencyClaimedMonth: payload.emergencyClaimedMonth ?? null,
+        emergencyClaimedDate: payload.emergencyClaimedDate ?? null,
         uploadLimitMbps: payload.uploadLimitMbps,
         downloadLimitMbps: payload.downloadLimitMbps,
         maxConcurrentConnections: payload.maxConcurrentConnections,

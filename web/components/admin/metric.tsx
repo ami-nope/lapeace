@@ -5,7 +5,7 @@ export function Metric({
   value,
   detail,
   icon: Icon,
-  accent = "text-[#65d98a]",
+  accent = "text-[#61f3d5]",
 }: {
   label: string;
   value: string;

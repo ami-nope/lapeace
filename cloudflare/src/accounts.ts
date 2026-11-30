@@ -1,4 +1,22 @@
 export type AccountStatus = "active" | "suspended";
+export type AccountPlanId =
+  | "ignite"
+  | "spark"
+  | "blaze"
+  | "nova"
+  | "orbit"
+  | "zenith";
+
+export function validPlanId(value: unknown): value is AccountPlanId {
+  return (
+    value === "ignite" ||
+    value === "spark" ||
+    value === "blaze" ||
+    value === "nova" ||
+    value === "orbit" ||
+    value === "zenith"
+  );
+}
 
 export interface AccessWindow {
   start: string;
@@ -38,10 +56,15 @@ export interface AccountRecord {
   passwordHash: string;
   authVersion: number;
   peerId: string;
+  planId: AccountPlanId | null;
   note: string;
   status: AccountStatus;
   dailyQuotaBytes: number | null;
   monthlyQuotaBytes: number | null;
+  planQuotaBytes: number | null;
+  emergencyQuotaBytes: number | null;
+  emergencyClaimedMonth: string | null;
+  emergencyClaimedDate: string | null;
   uploadLimitMbps: number | null;
   downloadLimitMbps: number | null;
   maxConcurrentConnections: number | null;
@@ -132,7 +155,30 @@ export function publicAccount(record: AccountRecord): PublicAccount {
     usageAssignments: _usageAssignments,
     ...result
   } = record;
-  return result;
+  return {
+    ...result,
+    planId: validPlanId(result.planId) ? result.planId : null,
+    planQuotaBytes:
+      typeof result.planQuotaBytes === "number" &&
+      Number.isSafeInteger(result.planQuotaBytes) &&
+      result.planQuotaBytes > 0
+        ? result.planQuotaBytes
+        : null,
+    emergencyQuotaBytes:
+      typeof result.emergencyQuotaBytes === "number" &&
+      Number.isSafeInteger(result.emergencyQuotaBytes) &&
+      result.emergencyQuotaBytes > 0
+        ? result.emergencyQuotaBytes
+        : null,
+    emergencyClaimedMonth:
+      typeof result.emergencyClaimedMonth === "string"
+        ? result.emergencyClaimedMonth
+        : null,
+    emergencyClaimedDate:
+      typeof result.emergencyClaimedDate === "string"
+        ? result.emergencyClaimedDate
+        : null,
+  };
 }
 
 export function validOptionalInteger(

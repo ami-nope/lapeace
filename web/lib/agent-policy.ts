@@ -1,10 +1,10 @@
 export type AgentPeerPolicy = {
   internetAccess: "allowed" | "blocked";
-  blockReasons: ("manual" | "daily_quota" | "monthly_quota")[];
+  blockReasons: ("manual" | "daily_quota" | "monthly_quota" | "plan_quota")[];
   blockedUntil: string | null;
 };
 
-const BLOCK_REASONS = new Set(["manual", "daily_quota", "monthly_quota"]);
+const BLOCK_REASONS = new Set(["manual", "daily_quota", "monthly_quota", "plan_quota"]);
 
 function isIsoTimestamp(value: unknown): value is string {
   return (

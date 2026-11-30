@@ -57,6 +57,11 @@ export type DynamicSSHData = {
 };
 
 export type UserSummary = {
+  planId: import("@/lib/accounts").PlanId | null;
+  emergencyQuotaBytes: number | null;
+  emergencyClaimedThisMonth: boolean;
+  emergencyActiveToday: boolean;
+  emergencyClaimAvailable: boolean;
   sampledAt: string;
   todayUploadBytes: number;
   todayDownloadBytes: number;
@@ -73,7 +78,7 @@ export type UserSummary = {
   estimated: boolean;
   estimatedDays: string[];
   internetAccess: "allowed" | "blocked";
-  blockReasons: ("manual" | "daily_quota" | "monthly_quota")[];
+  blockReasons: ("manual" | "daily_quota" | "monthly_quota" | "plan_quota")[];
   blockedUntil: string | null;
 };
 
@@ -89,7 +94,7 @@ export type ManagedPeer = {
   address: string;
   status: "active" | "paused";
   blocked?: boolean;
-  blockReasons?: ("manual" | "daily_quota" | "monthly_quota")[];
+  blockReasons?: ("manual" | "daily_quota" | "monthly_quota" | "plan_quota")[];
   blockedUntil?: string | null;
   internetAccess?: "allowed" | "blocked";
 };
@@ -117,7 +122,7 @@ export function isManagedPeer(value: unknown): value is ManagedPeer {
     (!("blockReasons" in value) ||
       (Array.isArray(value.blockReasons) &&
         value.blockReasons.every((reason) =>
-          ["manual", "daily_quota", "monthly_quota"].includes(String(reason)),
+          ["manual", "daily_quota", "monthly_quota", "plan_quota"].includes(String(reason)),
         ))) &&
     (!("blockedUntil" in value) ||
       value.blockedUntil === null ||

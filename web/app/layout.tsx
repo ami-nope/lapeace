@@ -4,8 +4,8 @@ import "@fontsource/ibm-plex-mono/500.css";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "AMII // VPN CONTROL",
-  description: "Private AmneziaWG network administration terminal",
+  title: "LAPEACE // PRIVATE NETWORK",
+  description: "A measured VPN with transparent data plans and visible usage.",
 };
 
 export default function RootLayout({

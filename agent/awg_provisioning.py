@@ -180,6 +180,16 @@ class AWGPeerClient:
             blockedMonth=blocked_month,
         )
 
+    def set_plan_quota_block(self, client_id: str, blocked: bool) -> dict[str, Any]:
+        self._validate_client_id(client_id)
+        if not isinstance(blocked, bool):
+            raise AWGProvisioningError("Plan quota block state must be a boolean.")
+        return self._request(
+            "set_plan_quota_block",
+            clientId=client_id,
+            blocked=blocked,
+        )
+
     def set_limits(
         self,
         client_id: str,

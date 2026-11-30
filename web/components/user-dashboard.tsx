@@ -27,6 +27,7 @@ export function UserDashboard() {
   const router = useRouter();
   const [userSummary, setUserSummary] = useState<UserSummary | null>(null);
   const [error, setError] = useState("");
+  const [claimingEmergency, setClaimingEmergency] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -67,6 +68,24 @@ export function UserDashboard() {
     router.refresh();
   }
 
+  async function claimEmergency() {
+    setClaimingEmergency(true);
+    setError("");
+    try {
+      const response = await fetch("/api/panel/emergency", { method: "POST" });
+      const result = (await response.json()) as { error?: string };
+      if (!response.ok) {
+        setError(result.error ?? "Emergency data could not be activated.");
+        return;
+      }
+      await refresh();
+    } catch {
+      setError("Emergency data service is unavailable.");
+    } finally {
+      setClaimingEmergency(false);
+    }
+  }
+
   const dailyQuota = userSummary?.dailyQuotaBytes ?? null;
   const monthlyQuota = userSummary?.monthlyQuotaBytes ?? null;
   const dailyRemaining = userSummary?.dailyRemainingBytes ?? null;
@@ -86,7 +105,7 @@ export function UserDashboard() {
         <header className="flex items-center justify-between border border-[#26382b] bg-[#0c120e] px-4 py-3">
           <div>
             <p className="text-[11px] tracking-[0.12em] text-[#c5d5c7]">
-              <span className="text-[#65d98a]">AMII</span> // PRIVATE LINK
+              <span className="text-[#61f3d5]">LAPEACE</span> // PRIVATE LINK
             </p>
             <p className="mt-1 text-[9px] text-[#718276]">USAGE CONSOLE · IST</p>
           </div>
@@ -104,6 +123,11 @@ export function UserDashboard() {
           <p aria-live="polite" className="mt-2 min-h-4 text-[10px] text-[#d8a64e]">
             {error}
           </p>
+          {userSummary?.planId && (
+            <p className="mt-2 text-[10px] text-[#61f3d5]">
+              ACTIVE PLAN · {userSummary.planId.toUpperCase()}
+            </p>
+          )}
         </section>
 
         <section className="panel flex flex-wrap items-center justify-between gap-3 p-4">
@@ -261,6 +285,30 @@ export function UserDashboard() {
             The VPN tunnel remains connected while internet forwarding is restricted.
           </p>
         </section>
+
+        {userSummary && userSummary.emergencyQuotaBytes !== null && (
+          <section className="panel flex flex-wrap items-center justify-between gap-3 p-4">
+            <div>
+              <p className="mono-label">Emergency reserve</p>
+              <p className="mt-1 text-sm text-[#c5d5c7]">
+                {userSummary.emergencyClaimedThisMonth
+                  ? userSummary.emergencyActiveToday
+                    ? "ACTIVE FOR TODAY"
+                    : "CLAIMED THIS MONTH"
+                  : `${formatBytes(userSummary.emergencyQuotaBytes)} AVAILABLE AFTER DAILY CAP`}
+              </p>
+            </div>
+            {!userSummary.emergencyClaimedThisMonth && (
+              <Button
+                disabled={!userSummary.emergencyClaimAvailable || claimingEmergency}
+                onClick={() => void claimEmergency()}
+                size="small"
+              >
+                {claimingEmergency ? "ACTIVATING..." : "CLAIM EMERGENCY DATA"}
+              </Button>
+            )}
+          </section>
+        )}
       </div>
     </main>
   );

@@ -8,8 +8,8 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "border-[#65d98a] bg-[#65d98a] text-[#09100b] hover:bg-[#8ae6a4]",
-        outline: "border-[#354839] bg-transparent text-[#c5d5c7] hover:border-[#65d98a] hover:text-[#65d98a]",
+        default: "border-[#61f3d5] bg-[#61f3d5] text-[#061214] hover:bg-[#91ffe8]",
+        outline: "border-[#28585f] bg-transparent text-[#d7f7f2] hover:border-[#61f3d5] hover:text-[#61f3d5]",
         danger: "border-[#653c35] bg-transparent text-[#d67668] hover:bg-[#291916]",
         quiet: "border-transparent bg-transparent text-[#718276] hover:text-[#c5d5c7]",
       },
