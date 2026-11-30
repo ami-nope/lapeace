@@ -6,6 +6,9 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "LAPEACE // PRIVATE NETWORK",
   description: "A measured VPN with transparent data plans and visible usage.",
+  icons: {
+    icon: "/icon.svg",
+  },
 };
 
 export default function RootLayout({
