@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
 import { isSameOrigin } from "@/lib/session";
-import { verifyRazorpaySignature } from "@/lib/razorpay";
+import { getRequestSession } from "@/lib/api-auth";
+import { accountStoreFetch } from "@/lib/account-store";
+import {
+  createRazorpayClient,
+  getDataPlan,
+  verifyRazorpaySignature,
+} from "@/lib/razorpay";
 
 export const dynamic = "force-dynamic";
 
@@ -11,6 +17,11 @@ function paymentField(value: unknown): value is string {
 export async function POST(request: Request) {
   if (!isSameOrigin(request)) {
     return NextResponse.json({ error: "Invalid request origin." }, { status: 403 });
+  }
+
+  const session = await getRequestSession();
+  if (!session || session.role !== "user" || !session.accountId) {
+    return NextResponse.json({ error: "Sign in to continue." }, { status: 401 });
   }
 
   let body: unknown;
@@ -39,10 +50,60 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Payment signature verification failed." }, { status: 400 });
   }
 
-  return NextResponse.json({
-    success: true,
-    verified: true,
-    razorpay_order_id: orderId,
-    razorpay_payment_id: paymentId,
-  });
+  const razorpay = createRazorpayClient();
+  if (!razorpay) {
+    return NextResponse.json({ error: "Payment service is not configured." }, { status: 503 });
+  }
+  try {
+    const order = (await razorpay.orders.fetch(orderId)) as {
+      amount?: unknown;
+      currency?: unknown;
+      notes?: unknown;
+    };
+    const payment = (await razorpay.payments.fetch(paymentId)) as {
+      order_id?: unknown;
+      status?: unknown;
+    };
+    const notes = order.notes as Record<string, unknown> | undefined;
+    const plan = getDataPlan(notes?.plan_id);
+    if (
+      notes?.account_id !== session.accountId ||
+      !plan ||
+      order.amount !== plan.amountPaise ||
+      order.currency !== "INR" ||
+      payment.order_id !== orderId ||
+      payment.status !== "captured"
+    ) {
+      return NextResponse.json({ error: "Payment order does not match this account." }, { status: 400 });
+    }
+
+    const accountResponse = await accountStoreFetch(
+      `internal/accounts/${encodeURIComponent(session.accountId)}`,
+      "PATCH",
+      {
+        planId: plan.id,
+        planQuotaBytes: plan.planQuotaBytes,
+        dailyQuotaBytes: plan.dailyQuotaBytes,
+        monthlyQuotaBytes: plan.monthlyQuotaBytes,
+        emergencyQuotaBytes: plan.emergencyQuotaBytes,
+        emergencyClaimedMonth: null,
+        emergencyClaimedDate: null,
+        uploadLimitMbps: plan.uploadLimitMbps,
+        downloadLimitMbps: plan.downloadLimitMbps,
+      },
+    );
+    if (!accountResponse.ok) {
+      return NextResponse.json({ error: "Payment verified, but activation is still pending." }, { status: 503 });
+    }
+
+    return NextResponse.json({
+      success: true,
+      verified: true,
+      planId: plan.id,
+      razorpay_order_id: orderId,
+      razorpay_payment_id: paymentId,
+    });
+  } catch {
+    return NextResponse.json({ error: "Payment verification service is unavailable." }, { status: 503 });
+  }
 }

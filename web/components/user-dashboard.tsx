@@ -130,6 +130,17 @@ export function UserDashboard() {
           )}
         </section>
 
+        {userSummary?.activationPending && (
+          <section className="panel border-[#61f3d5] bg-[#0a1718] p-4">
+            <p className="mono-label text-[#61f3d5]">Next step</p>
+            <h2 className="mt-2 text-base text-[#e6fffb]">Your account is ready. Your VPN profile is next.</h2>
+            <p className="mt-2 max-w-2xl text-[10px] leading-6 text-[#8db8b9]">
+              Your plan is attached to this account. We are assigning a private device profile now;
+              configuration download and live usage will appear here as soon as activation is complete.
+            </p>
+          </section>
+        )}
+
         <section className="panel flex flex-wrap items-center justify-between gap-3 p-4">
           <div>
             <p className="mono-label">Your VPN profile</p>
@@ -138,14 +149,18 @@ export function UserDashboard() {
               private.
             </p>
           </div>
-          <a
-            className="inline-flex h-8 items-center gap-2 border border-[#354839] px-3 text-[10px] text-[#65d98a] hover:border-[#65d98a]"
-            download
-            href="/api/panel/profile/config"
-          >
-            <FileKey2 className="h-3.5 w-3.5" aria-hidden="true" />
-            DOWNLOAD CONFIG
-          </a>
+          {userSummary?.activationPending ? (
+            <span className="text-[10px] text-[#d8a64e]">ACTIVATION PENDING</span>
+          ) : (
+            <a
+              className="inline-flex h-8 items-center gap-2 border border-[#354839] px-3 text-[10px] text-[#65d98a] hover:border-[#65d98a]"
+              download
+              href="/api/panel/profile/config"
+            >
+              <FileKey2 className="h-3.5 w-3.5" aria-hidden="true" />
+              DOWNLOAD CONFIG
+            </a>
+          )}
         </section>
 
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -269,7 +284,9 @@ export function UserDashboard() {
                 : "text-[#65d98a]"
             }`}
           >
-            {userSummary
+            {userSummary?.activationPending
+              ? "ACTIVATION PENDING"
+              : userSummary
               ? userRestrictionLabel(
                   userSummary.internetAccess,
                   userSummary.blockReasons,

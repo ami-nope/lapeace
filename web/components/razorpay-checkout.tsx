@@ -12,6 +12,56 @@ interface RazorpayOrderResponse {
   key_id: string;
 }
 
+let razorpayScriptPromise: Promise<void> | null = null;
+
+function loadRazorpayScript(): Promise<void> {
+  if (typeof window !== "undefined" && window.Razorpay) {
+    return Promise.resolve();
+  }
+  if (razorpayScriptPromise) return razorpayScriptPromise;
+
+  razorpayScriptPromise = new Promise<void>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src="https://checkout.razorpay.com/v1/checkout.js"]',
+    );
+    const script = existing ?? document.createElement("script");
+    let timeout: number | undefined;
+
+    const cleanup = () => {
+      script.removeEventListener("load", handleLoad);
+      script.removeEventListener("error", handleError);
+      if (timeout !== undefined) window.clearTimeout(timeout);
+    };
+    const handleLoad = () => {
+      cleanup();
+      if (window.Razorpay) {
+        resolve();
+      } else {
+        reject(new Error("Razorpay checkout loaded without its API."));
+      }
+    };
+    const handleError = () => {
+      cleanup();
+      reject(new Error("Razorpay checkout could not be loaded."));
+    };
+
+    script.addEventListener("load", handleLoad, { once: true });
+    script.addEventListener("error", handleError, { once: true });
+    timeout = window.setTimeout(handleError, 10_000);
+
+    if (!existing) {
+      script.src = "https://checkout.razorpay.com/v1/checkout.js";
+      script.async = true;
+      document.body.appendChild(script);
+    }
+  }).catch((error) => {
+    razorpayScriptPromise = null;
+    throw error;
+  });
+
+  return razorpayScriptPromise;
+}
+
 export function RazorpayCheckout({
   planId,
   planName,
@@ -25,20 +75,17 @@ export function RazorpayCheckout({
   const [message, setMessage] = useState("");
 
   useEffect(() => {
-    if (window.Razorpay) {
-      setScriptReady(true);
-      return;
-    }
-
-    const existing = document.querySelector<HTMLScriptElement>(
-      'script[src="https://checkout.razorpay.com/v1/checkout.js"]',
-    );
-    const script = existing ?? document.createElement("script");
-    script.src = "https://checkout.razorpay.com/v1/checkout.js";
-    script.async = true;
-    script.onload = () => setScriptReady(true);
-    script.onerror = () => setMessage("Razorpay checkout could not be loaded.");
-    if (!existing) document.body.appendChild(script);
+    let cancelled = false;
+    void loadRazorpayScript()
+      .then(() => {
+        if (!cancelled) setScriptReady(true);
+      })
+      .catch(() => {
+        if (!cancelled) setMessage("Razorpay checkout could not be loaded.");
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   async function startCheckout() {
@@ -53,6 +100,10 @@ export function RazorpayCheckout({
       const orderResult = (await orderResponse.json()) as
         | RazorpayOrderResponse
         | { error?: string };
+      if (orderResponse.status === 401) {
+        router.replace(`/login?next=${encodeURIComponent(`/billing?plan=${planId}`)}`);
+        return;
+      }
       if (!orderResponse.ok || !("order_id" in orderResult)) {
         setMessage("error" in orderResult ? orderResult.error ?? "Unable to start payment." : "Unable to start payment.");
         return;
@@ -117,7 +168,7 @@ export function RazorpayCheckout({
   return (
     <div>
       <Button disabled={!scriptReady || busy} onClick={() => void startCheckout()}>
-        {busy ? "Processing..." : scriptReady ? "Buy with Razorpay" : "Loading checkout..."}
+        {busy ? "Opening secure checkout..." : scriptReady ? `Continue with ${planName}` : "Preparing checkout..."}
       </Button>
       <p aria-live="polite" className="mt-2 min-h-4 text-[9px] text-[#d8a64e]">
         {message}

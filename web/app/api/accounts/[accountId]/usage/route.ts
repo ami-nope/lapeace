@@ -55,8 +55,9 @@ export async function GET(_request: Request, context: RouteContext) {
     typeof profile.account !== "object" ||
     profile.account === null ||
     !("peerId" in profile.account) ||
-    typeof profile.account.peerId !== "string" ||
-    !/^[a-f0-9]{64}$/.test(profile.account.peerId) ||
+    !(profile.account.peerId === null ||
+      (typeof profile.account.peerId === "string" &&
+        /^[a-f0-9]{64}$/.test(profile.account.peerId))) ||
     !("dailyQuotaBytes" in profile.account) ||
     !("monthlyQuotaBytes" in profile.account) ||
     (profile.account.dailyQuotaBytes !== null &&
@@ -68,6 +69,9 @@ export async function GET(_request: Request, context: RouteContext) {
     !("usageAssignments" in profile.account)
   ) {
     return jsonResponse({ error: "Account usage data is invalid." }, 503);
+  }
+  if (profile.account.peerId === null) {
+    return jsonResponse({ error: "Account has no assigned peer yet." }, 409);
   }
   const account = profile.account as {
     peerId: string;

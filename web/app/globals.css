@@ -4,14 +4,14 @@
 
 :root {
   color-scheme: dark;
-  --bg: #071013;
-  --surface: #0b191c;
-  --surface-raised: #102327;
-  --text: #d7f7f2;
-  --green: #61f3d5;
+  --bg: #030504;
+  --surface: #070b0a;
+  --surface-raised: #0a1513;
+  --text: #e8fffb;
+  --green: #68ffe0;
   --amber: #d8b66b;
-  --muted: #79a6a8;
-  --border: #174048;
+  --muted: #7fa9a4;
+  --border: #183633;
   --red: #ef8f8b;
   --font-mono: "IBM Plex Mono", "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
 }
@@ -53,8 +53,8 @@ input:focus-visible {
 
 .terminal-grid {
   background-image:
-    linear-gradient(rgba(57, 137, 137, 0.14) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(57, 137, 137, 0.14) 1px, transparent 1px);
+    linear-gradient(rgba(57, 137, 137, 0.1) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(57, 137, 137, 0.1) 1px, transparent 1px);
   background-size: 32px 32px;
 }
 
@@ -100,6 +100,41 @@ input:focus-visible {
   margin-right: 7px;
   border: 1px solid currentColor;
   background: currentColor;
+}
+
+.hero-grid {
+  background-image:
+    linear-gradient(rgba(104, 255, 224, 0.08) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(104, 255, 224, 0.08) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: linear-gradient(to bottom, black, transparent 85%);
+}
+
+.signal-line {
+  position: absolute;
+  inset: 0 auto 0 18%;
+  width: 1px;
+  background: var(--green);
+  box-shadow: 0 0 22px 4px rgba(104, 255, 224, 0.28);
+  animation: signal-scan 4s ease-in-out infinite;
+}
+
+.animate-rise {
+  animation: rise-in 700ms ease-out both;
+}
+
+.animate-rise-delay {
+  animation: rise-in 700ms 120ms ease-out both;
+}
+
+@keyframes rise-in {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes signal-scan {
+  0%, 100% { transform: translateX(-10px); opacity: 0.35; }
+  50% { transform: translateX(260px); opacity: 1; }
 }
 
 .scroll-table {

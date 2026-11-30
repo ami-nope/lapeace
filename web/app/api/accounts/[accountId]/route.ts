@@ -95,23 +95,24 @@ export async function PATCH(request: Request, context: RouteContext) {
         account?: { peerId?: unknown };
       };
       const currentPeerId = profile.account?.peerId;
-      if (
-        typeof currentPeerId !== "string" ||
-        !/^[a-f0-9]{64}$/.test(currentPeerId)
-      ) {
+      if (currentPeerId !== null &&
+        (typeof currentPeerId !== "string" || !/^[a-f0-9]{64}$/.test(currentPeerId))) {
         return jsonResponse({ error: "Account assignment data is invalid." }, 503);
       }
       if (updates.peerId === currentPeerId) {
         delete updates.peerId;
       } else {
         const snapshot = await getAgentUsageSnapshot();
-        const previous = baselineForPeer(snapshot, currentPeerId);
         const next = baselineForPeer(snapshot, updates.peerId);
         Object.assign(updates, {
           assignmentBoundary: {
             sampledAt: snapshot.sampledAt,
-            previousUploadBytes: previous.uploadBytes,
-            previousDownloadBytes: previous.downloadBytes,
+            previousUploadBytes: currentPeerId
+              ? baselineForPeer(snapshot, currentPeerId).uploadBytes
+              : 0,
+            previousDownloadBytes: currentPeerId
+              ? baselineForPeer(snapshot, currentPeerId).downloadBytes
+              : 0,
             nextUploadBytes: next.uploadBytes,
             nextDownloadBytes: next.downloadBytes,
           },

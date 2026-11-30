@@ -94,8 +94,9 @@ async function ensurePeerUnassigned(peerId: string): Promise<Response | null> {
         typeof account === "object" &&
         account !== null &&
         "peerId" in account &&
-        typeof account.peerId === "string" &&
-        /^[a-f0-9]{64}$/.test(account.peerId),
+        (account.peerId === null ||
+          (typeof account.peerId === "string" &&
+            /^[a-f0-9]{64}$/.test(account.peerId))),
     )
   ) {
     return NextResponse.json(
@@ -130,7 +131,7 @@ async function userSummary(accountId: string): Promise<Response> {
   const accountResult = (await accountResponse.json()) as {
     account: {
       status: "active" | "suspended";
-      peerId: string;
+      peerId: string | null;
       planId: string | null;
       dailyQuotaBytes: number | null;
       monthlyQuotaBytes: number | null;
@@ -142,6 +143,34 @@ async function userSummary(accountId: string): Promise<Response> {
   };
   if (accountResult.account.status !== "active") {
     return NextResponse.json({ error: "Account is unavailable." }, { status: 401 });
+  }
+  if (accountResult.account.peerId === null) {
+    return NextResponse.json({
+      activationPending: true,
+      planId: accountResult.account.planId ?? null,
+      emergencyQuotaBytes: accountResult.account.emergencyQuotaBytes ?? null,
+      emergencyClaimedThisMonth: false,
+      emergencyActiveToday: false,
+      emergencyClaimAvailable: false,
+      sampledAt: new Date().toISOString(),
+      todayUploadBytes: 0,
+      todayDownloadBytes: 0,
+      todayBytes: 0,
+      monthlyUploadBytes: 0,
+      monthlyDownloadBytes: 0,
+      monthlyBytes: 0,
+      uploadBps: 0,
+      downloadBps: 0,
+      dailyQuotaBytes: accountResult.account.dailyQuotaBytes,
+      dailyRemainingBytes: accountResult.account.dailyQuotaBytes,
+      monthlyQuotaBytes: accountResult.account.monthlyQuotaBytes,
+      monthlyRemainingBytes: accountResult.account.monthlyQuotaBytes,
+      estimated: false,
+      estimatedDays: [],
+      internetAccess: "allowed",
+      blockReasons: [],
+      blockedUntil: null,
+    }, { headers: { "Cache-Control": "no-store" } });
   }
 
   let snapshot;
@@ -352,6 +381,7 @@ async function userAssignedPeer(accountId: string): Promise<string | Response> {
     return NextResponse.json({ error: "Account is unavailable." }, { status: 401 });
   }
   if (
+    payload.account.peerId === null ||
     typeof payload.account.peerId !== "string" ||
     !/^[a-f0-9]{64}$/.test(payload.account.peerId)
   ) {
@@ -395,8 +425,10 @@ async function syncClientPolicies(): Promise<Response> {
       typeof account === "object" &&
       account !== null &&
       "id" in account && typeof account.id === "string" &&
-      "peerId" in account && typeof account.peerId === "string" &&
-      /^[a-f0-9]{64}$/.test(account.peerId) &&
+      "peerId" in account &&
+      (account.peerId === null ||
+        (typeof account.peerId === "string" &&
+          /^[a-f0-9]{64}$/.test(account.peerId))) &&
       "planId" in account &&
       (account.planId === null || typeof account.planId === "string") &&
       "dailyQuotaBytes" in account &&
@@ -472,6 +504,7 @@ async function syncClientPolicies(): Promise<Response> {
   const seenPeers = new Set<string>();
 
   for (const account of accountsPayload.accounts) {
+    if (account.peerId === null) continue;
     if (seenPeers.has(account.peerId)) {
       return NextResponse.json({ error: "A peer is assigned to multiple accounts." }, { status: 503 });
     }

@@ -149,7 +149,7 @@ export function AccountsSection() {
     setEditing({
       id: account.id,
       username: account.username,
-      peerId: account.peerId,
+      peerId: account.peerId ?? "",
       planId: account.planId,
       note: account.note,
       dailyQuota: quotaInput(account.dailyQuotaBytes),
@@ -326,7 +326,7 @@ export function AccountsSection() {
                         <td className="px-3 py-2 text-[#9caf9e]">
                           {peer?.allowedIps.join(", ") ||
                             peer?.fingerprint ||
-                            account.peerId.slice(0, 12)}
+                            (account.peerId ? account.peerId.slice(0, 12) : "UNASSIGNED")}
                         </td>
                         <td className="px-3 py-2 text-[#9caf9e]">
                           <div>

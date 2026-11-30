@@ -55,7 +55,7 @@ export interface AccountRecord {
   normalizedUsername: string;
   passwordHash: string;
   authVersion: number;
-  peerId: string;
+  peerId: string | null;
   planId: AccountPlanId | null;
   note: string;
   status: AccountStatus;
@@ -76,9 +76,10 @@ export interface AccountRecord {
 
 export function isPeerAssignedToAnotherAccount(
   accounts: Iterable<Pick<AccountRecord, "id" | "peerId">>,
-  peerId: string,
+  peerId: string | null,
   accountId?: string,
 ): boolean {
+  if (!peerId) return false;
   for (const account of accounts) {
     if (account.id !== accountId && account.peerId === peerId) return true;
   }
@@ -87,17 +88,19 @@ export function isPeerAssignedToAnotherAccount(
 
 export function reassignUsagePeriods(
   assignments: UsageAssignment[],
-  previousPeerId: string,
+  previousPeerId: string | null,
   nextPeerId: string,
   boundary: AssignmentBoundary,
 ): UsageAssignment[] {
   const updated = [...assignments];
   let previousIndex = -1;
-  for (let index = updated.length - 1; index >= 0; index -= 1) {
-    const assignment = updated[index];
-    if (assignment.peerId === previousPeerId && !assignment.endedAt) {
-      previousIndex = index;
-      break;
+  if (previousPeerId) {
+    for (let index = updated.length - 1; index >= 0; index -= 1) {
+      const assignment = updated[index];
+      if (assignment.peerId === previousPeerId && !assignment.endedAt) {
+        previousIndex = index;
+        break;
+      }
     }
   }
   if (previousIndex >= 0) {
@@ -107,7 +110,7 @@ export function reassignUsagePeriods(
       endUploadBytes: boundary.previousUploadBytes,
       endDownloadBytes: boundary.previousDownloadBytes,
     };
-  } else {
+  } else if (previousPeerId) {
     updated.push({
       peerId: previousPeerId,
       assignedAt: boundary.sampledAt,

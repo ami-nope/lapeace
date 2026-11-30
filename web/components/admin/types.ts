@@ -57,6 +57,7 @@ export type DynamicSSHData = {
 };
 
 export type UserSummary = {
+  activationPending?: boolean;
   planId: import("@/lib/accounts").PlanId | null;
   emergencyQuotaBytes: number | null;
   emergencyClaimedThisMonth: boolean;

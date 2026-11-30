@@ -225,6 +225,7 @@ export function AdminDashboardProvider({ children }: { children: ReactNode }) {
       );
       const accountsByPeerId: Record<string, string[]> = {};
       for (const account of accountResult.accounts) {
+        if (!account.peerId) continue;
         accountsByPeerId[account.peerId] ??= [];
         accountsByPeerId[account.peerId].push(
           `${account.username} (${account.status.toUpperCase()})`,

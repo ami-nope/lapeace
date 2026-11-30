@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { isSameOrigin } from "@/lib/session";
+import { getRequestSession } from "@/lib/api-auth";
 import {
   createRazorpayClient,
   getDataPlan,
@@ -13,6 +14,11 @@ export const dynamic = "force-dynamic";
 export async function POST(request: Request) {
   if (!isSameOrigin(request)) {
     return NextResponse.json({ error: "Invalid request origin." }, { status: 403 });
+  }
+
+  const session = await getRequestSession();
+  if (!session || session.role !== "user" || !session.accountId) {
+    return NextResponse.json({ error: "Sign in to continue." }, { status: 401 });
   }
 
   let body: unknown;
@@ -52,7 +58,7 @@ export async function POST(request: Request) {
       amount: plan.amountPaise,
       currency: RAZORPAY_CURRENCY,
       receipt: `lapeace_${plan.id}_${randomUUID().replaceAll("-", "").slice(0, 12)}`,
-      notes: { plan_id: plan.id },
+      notes: { plan_id: plan.id, account_id: session.accountId },
     });
 
     return NextResponse.json({

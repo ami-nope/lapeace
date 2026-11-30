@@ -139,7 +139,7 @@ function validAccountCreate(
 ): value is {
   username: string;
   passwordHash: string;
-  peerId: string;
+  peerId: string | null;
   planId?: AccountRecord["planId"];
   note: string;
   dailyQuotaBytes: number | null;
@@ -152,22 +152,29 @@ function validAccountCreate(
   downloadLimitMbps: number | null;
   maxConcurrentConnections: number | null;
   accessWindow: AccountRecord["accessWindow"];
-  assignmentBaseline: UsageBaseline;
+  assignmentBaseline?: UsageBaseline | null;
 } {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  const peerIdValid =
+    record.peerId === null ||
+    (typeof record.peerId === "string" && /^[a-f0-9]{64}$/.test(record.peerId));
+  const baselineValid =
+    record.peerId === null
+      ? record.assignmentBaseline === undefined || record.assignmentBaseline === null
+      : validUsageBaseline(record.assignmentBaseline) &&
+        record.assignmentBaseline.peerId === record.peerId;
   return (
-    typeof value === "object" &&
-    value !== null &&
     "username" in value &&
     typeof value.username === "string" &&
     validUsername(value.username) &&
     "passwordHash" in value &&
     validScryptHash(value.passwordHash) &&
     "peerId" in value &&
-    typeof value.peerId === "string" &&
-    /^[a-f0-9]{64}$/.test(value.peerId) &&
-    "assignmentBaseline" in value &&
-    validUsageBaseline(value.assignmentBaseline) &&
-    value.assignmentBaseline.peerId === value.peerId &&
+    peerIdValid &&
+    baselineValid &&
     (!("planId" in value) || value.planId === null || validPlanId(value.planId)) &&
     "note" in value &&
     typeof value.note === "string" &&
@@ -769,7 +776,7 @@ export class DynamicIpRegistry extends DurableObject<Env> {
         const key = `account:${payload.id}`;
         const account = await transaction.get<AccountRecord>(key);
         if (!account) return { error: "missing" as const };
-        if (baseline.peerId !== account.peerId) {
+        if (account.peerId === null || baseline.peerId !== account.peerId) {
           return { error: "peer" as const };
         }
         const existing = Array.isArray(account.usageAssignments)
@@ -833,12 +840,14 @@ export class DynamicIpRegistry extends DurableObject<Env> {
         downloadLimitMbps: payload.downloadLimitMbps,
         maxConcurrentConnections: payload.maxConcurrentConnections,
         accessWindow: payload.accessWindow,
-        usageAssignments: [{
-          peerId: payload.assignmentBaseline.peerId,
-          assignedAt: payload.assignmentBaseline.sampledAt,
-          startUploadBytes: payload.assignmentBaseline.uploadBytes,
-          startDownloadBytes: payload.assignmentBaseline.downloadBytes,
-        }],
+        usageAssignments: payload.assignmentBaseline
+          ? [{
+              peerId: payload.assignmentBaseline.peerId,
+              assignedAt: payload.assignmentBaseline.sampledAt,
+              startUploadBytes: payload.assignmentBaseline.uploadBytes,
+              startDownloadBytes: payload.assignmentBaseline.downloadBytes,
+            }]
+          : [],
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };

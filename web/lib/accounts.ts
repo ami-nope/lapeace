@@ -10,7 +10,7 @@ export type AccessWindow = {
 export type PortalAccount = {
   id: string;
   username: string;
-  peerId: string;
+  peerId: string | null;
   planId: PlanId | null;
   note: string;
   status: AccountStatus;
