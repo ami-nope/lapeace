@@ -1,0 +1,9 @@
+# Safe live quota verification procedure
+
+This procedure is documentation only. It was not executed as part of local verification.
+
+Run it only during an approved maintenance window, after confirming the production host is `vps-y636` and recording a tested rollback path. Never use a customer peer. Create or select a disposable, unassigned test peer, back up the agent policy/monitor/helper state and service configuration, and confirm SSH, management access, AWG handshakes, WARP routing, and direct routing before changing policy.
+
+Apply a temporary policy with a very small daily quota and explicit upload/download limits. Generate a controlled amount of traffic from the disposable client, then compare the actual AWG counters and monitor state before and after the agent evaluation cycle. Verify the daily block reason and IST midnight expiry, that manual blocking remains independent, and that removing the daily policy clears only the daily reason. Repeat after the next IST day boundary and across an agent restart. Separately verify monthly enforcement only when every required actual daily sample exists; missing or estimated telemetry must not block.
+
+After each assertion, restore the original policy and helper state, remove the temporary peer or revoke its keys, restart services in the documented safe order, and re-check SSH, management access, AWG connectivity, WARP routing, and direct routing. Restart AWG separately and confirm the restrictive firewall policy still precedes AWG's broad `ACCEPT` rules; confirm manual, daily, and monthly reasons persist correctly through the relevant service restarts. If any check fails, stop traffic generation and use the tested rollback immediately. Preserve command output and timestamps as the production evidence; do not treat a successful service restart as proof of quota behavior.

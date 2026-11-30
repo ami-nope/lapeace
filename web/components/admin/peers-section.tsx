@@ -11,6 +11,10 @@ import {
   handshakeActivity,
 } from "@/components/admin/format";
 import type { ManagedPeer } from "@/components/admin/types";
+import {
+  formatRestrictionExpiry,
+  restrictionLabel,
+} from "@/lib/managed-peer-state";
 
 export function PeersSection() {
   const {
@@ -20,6 +24,7 @@ export function PeersSection() {
     accounts,
     managedPeers,
     peerError,
+    refreshManagedPeers,
     refreshAccounts,
   } = useAdminDashboard();
 
@@ -61,7 +66,7 @@ export function PeersSection() {
       setActionNotice(
         "Peer created. Download its config or show the QR code.",
       );
-      await refreshAccounts();
+      await Promise.all([refreshAccounts(), refreshManagedPeers()]);
     } catch (caught) {
       setActionError(
         caught instanceof Error
@@ -103,7 +108,7 @@ export function PeersSection() {
         throw new Error(result.error ?? "Could not assign peer to account.");
       }
       setActionNotice(`Assigned ${peer.label} to ${account.username}.`);
-      await refreshAccounts();
+      await Promise.all([refreshAccounts(), refreshManagedPeers()]);
     } catch (caught) {
       setActionError(
         caught instanceof Error
@@ -140,7 +145,7 @@ export function PeersSection() {
           ? `Manual internet block removed for ${peer.label}. Other restrictions remain in force.`
           : `Internet access blocked for ${peer.label}. The VPN tunnel remains connected.`,
       );
-      await refreshAccounts();
+      await refreshManagedPeers();
     } catch (caught) {
       setActionError(
         caught instanceof Error ? caught.message : "Peer service unavailable.",
@@ -198,7 +203,7 @@ export function PeersSection() {
             : `${peer.label} ${action === "pause" ? "paused" : "resumed"}.`,
       );
       if (qrPeerId === peer.clientId) setQrPeerId(null);
-      await refreshAccounts();
+      await Promise.all([refreshAccounts(), refreshManagedPeers()]);
     } catch (caught) {
       setActionError(
         caught instanceof Error
@@ -461,20 +466,14 @@ export function PeersSection() {
                         </div>
                         {peer.blockReasons?.length ? (
                           <div className="mt-1 text-[9px] leading-4 text-[#e2a095]">
-                            INTERNET BLOCKED · {peer.blockReasons.map((reason) =>
-                              reason === "manual"
-                                ? "MANUALLY BLOCKED"
-                                : reason === "daily_quota"
-                                  ? "DAILY QUOTA REACHED"
-                                  : "MONTHLY QUOTA REACHED",
-                            ).join(" + ")}
-                            {peer.blockedUntil
-                              ? ` · UNTIL ${new Date(peer.blockedUntil).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" })} IST`
+                            INTERNET BLOCKED · {restrictionLabel(peer)}
+                            {formatRestrictionExpiry(peer.blockedUntil)
+                              ? ` · UNTIL ${formatRestrictionExpiry(peer.blockedUntil)}`
                               : ""}
                           </div>
                         ) : (
                           <div className="mt-1 text-[9px] text-[#65d98a]">
-                            INTERNET ALLOWED
+                            {restrictionLabel(peer)}
                           </div>
                         )}
                       </td>

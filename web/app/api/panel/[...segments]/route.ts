@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
-import { AgentUsageError, baselineForPeer, getAgentUsageSnapshot } from "@/lib/agent-usage";
+import {
+  AgentUsageError,
+  baselineForPeer,
+  getAgentPeerPolicy,
+  getAgentUsageSnapshot,
+} from "@/lib/agent-usage";
 import { accountStoreFetch } from "@/lib/account-store";
 import { getRequestSession } from "@/lib/api-auth";
 import { isSameOrigin } from "@/lib/session";
@@ -197,11 +202,12 @@ async function userSummary(accountId: string): Promise<Response> {
       dailyQuotaBytes: accountResult.account.dailyQuotaBytes,
       monthlyQuotaBytes: accountResult.account.monthlyQuotaBytes,
     });
-    return NextResponse.json(usage, {
+    const policy = await getAgentPeerPolicy(accountResult.account.peerId);
+    return NextResponse.json({ ...usage, ...policy }, {
       headers: { "Cache-Control": "no-store" },
     });
   } catch (error) {
-    if (error instanceof UsageTelemetryUnavailableError) {
+    if (error instanceof UsageTelemetryUnavailableError || error instanceof AgentUsageError) {
       return NextResponse.json(
         { error: error.message },
         { status: 503, headers: { "Cache-Control": "no-store" } },

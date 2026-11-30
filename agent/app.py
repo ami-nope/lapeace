@@ -226,72 +226,82 @@ def _monthly_usage(peer: dict[str, Any], policy: dict[str, Any], today: date) ->
     return total
 
 
+async def evaluate_quota_policies(now: datetime | None = None) -> None:
+    policies = _read_policy_state()["policies"]
+    if not policies:
+        return
+    monitor_path = Path(
+        os.environ.get("MONITOR_STATE_FILE", "/opt/lapeace/data/usage.json")
+    )
+    interface = os.environ.get("AWG_INTERFACE", "awg1")
+    document = _read_json(monitor_path)
+    snapshot = build_dashboard_snapshot(document, interface)
+    peers = {peer["id"]: peer for peer in snapshot["peers"]}
+    if now is None:
+        current = datetime.now(IST)
+    elif now.tzinfo is None:
+        current = now.replace(tzinfo=IST)
+    else:
+        current = now.astimezone(IST)
+    next_midnight = datetime.combine(
+        current.date() + timedelta(days=1), time.min, tzinfo=IST
+    ).isoformat()
+    client = awg_peer_client()
+    for policy in policies:
+        peer_id = policy["peerId"]
+        daily_quota = policy.get("dailyQuotaBytes")
+        monthly_quota = policy.get("monthlyQuotaBytes")
+        try:
+            client.set_limits(
+                peer_id,
+                policy.get("uploadLimitBps"),
+                policy.get("downloadLimitBps"),
+            )
+            if daily_quota is None:
+                client.set_quota_block(peer_id, False, None)
+            if monthly_quota is None:
+                client.set_monthly_quota_block(peer_id, False, None)
+            peer = peers.get(peer_id)
+            if peer is None:
+                continue
+            if daily_quota is not None:
+                if policy.get("dailyBaselineDate") == current.date().isoformat():
+                    upload = max(
+                        0,
+                        peer["dailyUploadBytes"]
+                        - policy.get("dailyBaselineUploadBytes", 0),
+                    )
+                    download = max(
+                        0,
+                        peer["dailyDownloadBytes"]
+                        - policy.get("dailyBaselineDownloadBytes", 0),
+                    )
+                else:
+                    upload = peer["dailyUploadBytes"]
+                    download = peer["dailyDownloadBytes"]
+                daily_reached = upload + download >= daily_quota
+                client.set_quota_block(
+                    peer_id,
+                    daily_reached,
+                    next_midnight if daily_reached else None,
+                )
+            if monthly_quota is not None:
+                monthly_usage = _monthly_usage(peer, policy, current.date())
+                if monthly_usage is not None:
+                    monthly_reached = monthly_usage >= monthly_quota
+                    client.set_monthly_quota_block(
+                        peer_id,
+                        monthly_reached,
+                        current.strftime("%Y-%m") if monthly_reached else None,
+                    )
+        except AWGClientNotFound:
+            continue
+
+
 async def quota_enforcement_loop() -> None:
     while True:
         try:
-            policies = _read_policy_state()["policies"]
-            if policies:
-                monitor_path = Path(
-                    os.environ.get("MONITOR_STATE_FILE", "/opt/lapeace/data/usage.json")
-                )
-                interface = os.environ.get("AWG_INTERFACE", "awg1")
-                document = _read_json(monitor_path)
-                snapshot = build_dashboard_snapshot(document, interface)
-                peers = {peer["id"]: peer for peer in snapshot["peers"]}
-                now = datetime.now(IST)
-                next_midnight = datetime.combine(
-                    now.date() + timedelta(days=1), time.min, tzinfo=IST
-                ).isoformat()
-                client = awg_peer_client()
-                for policy in policies:
-                    peer_id = policy["peerId"]
-                    daily_quota = policy.get("dailyQuotaBytes")
-                    monthly_quota = policy.get("monthlyQuotaBytes")
-                    try:
-                        client.set_limits(
-                            peer_id,
-                            policy.get("uploadLimitBps"),
-                            policy.get("downloadLimitBps"),
-                        )
-                        if daily_quota is None:
-                            client.set_quota_block(peer_id, False, None)
-                        if monthly_quota is None:
-                            client.set_monthly_quota_block(peer_id, False, None)
-                        peer = peers.get(peer_id)
-                        if peer is None:
-                            continue
-                        if daily_quota is not None:
-                            if policy.get("dailyBaselineDate") == now.date().isoformat():
-                                upload = max(
-                                    0,
-                                    peer["dailyUploadBytes"]
-                                    - policy.get("dailyBaselineUploadBytes", 0),
-                                )
-                                download = max(
-                                    0,
-                                    peer["dailyDownloadBytes"]
-                                    - policy.get("dailyBaselineDownloadBytes", 0),
-                                )
-                            else:
-                                upload = peer["dailyUploadBytes"]
-                                download = peer["dailyDownloadBytes"]
-                            daily_reached = upload + download >= daily_quota
-                            client.set_quota_block(
-                                peer_id,
-                                daily_reached,
-                                next_midnight if daily_reached else None,
-                            )
-                        if monthly_quota is not None:
-                            monthly_usage = _monthly_usage(peer, policy, now.date())
-                            if monthly_usage is not None:
-                                monthly_reached = monthly_usage >= monthly_quota
-                                client.set_monthly_quota_block(
-                                    peer_id,
-                                    monthly_reached,
-                                    now.strftime("%Y-%m") if monthly_reached else None,
-                                )
-                    except AWGClientNotFound:
-                        continue
+            await evaluate_quota_policies()
         except asyncio.CancelledError:
             raise
         except Exception:

@@ -18,6 +18,10 @@ import {
   formatRate,
 } from "@/components/admin/format";
 import type { UserSummary } from "@/components/admin/types";
+import {
+  formatRestrictionExpiry,
+  userRestrictionLabel,
+} from "@/lib/managed-peer-state";
 
 export function UserDashboard() {
   const router = useRouter();
@@ -229,6 +233,32 @@ export function UserDashboard() {
             {userSummary
               ? formatIstTimestamp(userSummary.sampledAt)
               : "UNAVAILABLE"}
+          </p>
+        </section>
+
+        <section className="panel p-4" aria-live="polite">
+          <p className="mono-label">Internet access</p>
+          <p
+            className={`mt-1 text-sm ${
+              userSummary?.internetAccess === "blocked"
+                ? "text-[#e2a095]"
+                : "text-[#65d98a]"
+            }`}
+          >
+            {userSummary
+              ? userRestrictionLabel(
+                  userSummary.internetAccess,
+                  userSummary.blockReasons,
+                )
+              : "STATUS UNAVAILABLE"}
+          </p>
+          {userSummary && formatRestrictionExpiry(userSummary.blockedUntil) && (
+            <p className="mt-1 text-[9px] text-[#718276]">
+              UNTIL {formatRestrictionExpiry(userSummary.blockedUntil)}
+            </p>
+          )}
+          <p className="mt-2 text-[9px] text-[#718276]">
+            The VPN tunnel remains connected while internet forwarding is restricted.
           </p>
         </section>
       </div>

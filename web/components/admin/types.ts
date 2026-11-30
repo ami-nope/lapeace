@@ -72,6 +72,9 @@ export type UserSummary = {
   monthlyRemainingBytes: number | null;
   estimated: boolean;
   estimatedDays: string[];
+  internetAccess: "allowed" | "blocked";
+  blockReasons: ("manual" | "daily_quota" | "monthly_quota")[];
+  blockedUntil: string | null;
 };
 
 export type PeerOption = {

@@ -15,7 +15,6 @@ import type { AuditRecord, PortalAccount } from "@/lib/accounts";
 import type { AccountUsage } from "@/lib/usage-accounting";
 import { calculatePeerRates, type PeerRate } from "@/lib/peer-telemetry";
 import {
-  isManagedPeer,
   type AdminPeerMetadata,
   type DynamicSSHData,
   type ManagedPeer,
@@ -23,6 +22,7 @@ import {
   type PeerOption,
   type Snapshot,
 } from "@/components/admin/types";
+import { refreshManagedPeerState } from "@/lib/managed-peer-state";
 
 export type AuditResult = {
   events: AuditRecord[];
@@ -52,6 +52,7 @@ type AdminDashboardContextValue = {
   refreshing: boolean;
   registeringIp: boolean;
   refreshTelemetry: () => Promise<void>;
+  refreshManagedPeers: () => Promise<void>;
   refreshAccounts: () => Promise<void>;
   refreshAll: () => Promise<void>;
   registerCurrentIp: () => Promise<void>;
@@ -88,6 +89,7 @@ export function AdminDashboardProvider({ children }: { children: ReactNode }) {
   const [refreshing, setRefreshing] = useState(false);
   const [registeringIp, setRegisteringIp] = useState(false);
   const previousSnapshot = useRef<Snapshot | null>(null);
+  const managedPeersRef = useRef<ManagedPeer[]>([]);
 
   const refreshTelemetry = useCallback(async () => {
     setRefreshing(true);
@@ -146,6 +148,47 @@ export function AdminDashboardProvider({ children }: { children: ReactNode }) {
     }
   }, [router]);
 
+  const refreshManagedPeers = useCallback(async () => {
+    const state = await refreshManagedPeerState(async () => {
+      const response = await fetch("/api/panel/clients", {
+        cache: "no-store",
+      });
+      if (response.status === 401) {
+        throw new Error("Authentication required.");
+      }
+      if (!response.ok) {
+        const result = (await response.json()) as {
+          error?: string;
+          detail?: string;
+        };
+        throw new Error(
+          result.error ?? result.detail ?? "Could not load managed peers.",
+        );
+      }
+      return response.json();
+    }, managedPeersRef.current);
+
+    if (state.error) {
+      setPeerError(state.error);
+      if (state.error === "Authentication required.") router.replace("/login");
+      return;
+    }
+    managedPeersRef.current = state.peers;
+    setManagedPeers(state.peers);
+    const labelsByPeerId = Object.fromEntries(
+      state.peers.map((peer) => [peer.clientId, peer.label]),
+    );
+    const lifecycleByPeerId = Object.fromEntries(
+      state.peers.map((peer) => [peer.clientId, peer.status]),
+    );
+    setAdminPeerMetadata((previous) => ({
+      ...previous,
+      labelsByPeerId,
+      lifecycleByPeerId,
+    }));
+    setPeerError("");
+  }, [router]);
+
   const refreshAccounts = useCallback(async () => {
     try {
       const [accountsResponse, auditResponse] = await Promise.all([
@@ -187,56 +230,12 @@ export function AdminDashboardProvider({ children }: { children: ReactNode }) {
           `${account.username} (${account.status.toUpperCase()})`,
         );
       }
+      setAdminPeerMetadata((previous) => ({
+        ...previous,
+        accountsByPeerId,
+      }));
       if (auditResponse.ok) {
         setAudit((await auditResponse.json()) as AuditResult);
-      }
-      try {
-        const managedResponse = await fetch("/api/panel/clients", {
-          cache: "no-store",
-        });
-        if (!managedResponse.ok) {
-          const result = (await managedResponse.json()) as {
-            error?: string;
-            detail?: string;
-          };
-          throw new Error(
-            result.error ?? result.detail ?? "Could not load managed peers.",
-          );
-        }
-        const managedResult = (await managedResponse.json()) as {
-          clients?: unknown;
-        };
-        if (
-          !Array.isArray(managedResult.clients) ||
-          !managedResult.clients.every(isManagedPeer)
-        ) {
-          throw new Error("The agent returned invalid managed peer data.");
-        }
-        setManagedPeers(managedResult.clients);
-        const labelsByPeerId = Object.fromEntries(
-          managedResult.clients.map((peer) => [peer.clientId, peer.label]),
-        );
-        const lifecycleByPeerId = Object.fromEntries(
-          managedResult.clients.map((peer) => [peer.clientId, peer.status]),
-        );
-        setAdminPeerMetadata({
-          labelsByPeerId,
-          lifecycleByPeerId,
-          accountsByPeerId,
-        });
-        setPeerError("");
-      } catch (caught) {
-        setManagedPeers([]);
-        setAdminPeerMetadata({
-          labelsByPeerId: null,
-          lifecycleByPeerId: null,
-          accountsByPeerId,
-        });
-        setPeerError(
-          caught instanceof Error
-            ? caught.message
-            : "Managed peer service unavailable.",
-        );
       }
       setAccountsError("");
       try {
@@ -254,11 +253,6 @@ export function AdminDashboardProvider({ children }: { children: ReactNode }) {
         setAccountsError("Daily quota policies could not be synchronized.");
       }
     } catch (caught) {
-      setAdminPeerMetadata({
-        labelsByPeerId: null,
-        lifecycleByPeerId: null,
-        accountsByPeerId: null,
-      });
       setAccountsError(
         caught instanceof Error
           ? caught.message
@@ -268,8 +262,12 @@ export function AdminDashboardProvider({ children }: { children: ReactNode }) {
   }, [router]);
 
   const refreshAll = useCallback(async () => {
-    await Promise.all([refreshTelemetry(), refreshAccounts()]);
-  }, [refreshTelemetry, refreshAccounts]);
+    await Promise.all([
+      refreshTelemetry(),
+      refreshAccounts(),
+      refreshManagedPeers(),
+    ]);
+  }, [refreshTelemetry, refreshAccounts, refreshManagedPeers]);
 
   const registerCurrentIp = useCallback(async () => {
     setRegisteringIp(true);
@@ -334,9 +332,11 @@ export function AdminDashboardProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     void refreshAll();
-    const timer = window.setInterval(() => void refreshTelemetry(), 15_000);
+    const timer = window.setInterval(() => {
+      void Promise.all([refreshTelemetry(), refreshManagedPeers()]);
+    }, 15_000);
     return () => window.clearInterval(timer);
-  }, [refreshAll, refreshTelemetry]);
+  }, [refreshAll, refreshTelemetry, refreshManagedPeers]);
 
   const accountPeers = useMemo(() => {
     const merged: PeerOption[] = (snapshot?.peers ?? []).map((peer) => ({
@@ -382,6 +382,7 @@ export function AdminDashboardProvider({ children }: { children: ReactNode }) {
       refreshing,
       registeringIp,
       refreshTelemetry,
+      refreshManagedPeers,
       refreshAccounts,
       refreshAll,
       registerCurrentIp,
@@ -408,6 +409,7 @@ export function AdminDashboardProvider({ children }: { children: ReactNode }) {
       refreshing,
       registeringIp,
       refreshTelemetry,
+      refreshManagedPeers,
       refreshAccounts,
       refreshAll,
       registerCurrentIp,
