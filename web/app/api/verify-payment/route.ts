@@ -96,6 +96,18 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Payment verified, but activation is still pending." }, { status: 503 });
     }
 
+    const syncResponse = await fetch(new URL("/api/panel/policies", request.url), {
+      method: "POST",
+      headers: {
+        Origin: new URL(request.url).origin,
+        Cookie: request.headers.get("cookie") ?? "",
+      },
+      cache: "no-store",
+    });
+    if (!syncResponse.ok) {
+      return NextResponse.json({ error: "Payment verified, but VPN policy sync is pending." }, { status: 503 });
+    }
+
     return NextResponse.json({
       success: true,
       verified: true,

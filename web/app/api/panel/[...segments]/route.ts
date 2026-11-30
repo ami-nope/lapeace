@@ -328,7 +328,7 @@ async function claimEmergencyData(accountId: string): Promise<Response> {
   if (!response.ok) {
     return NextResponse.json({ error: "Could not activate emergency data." }, { status: 503 });
   }
-  const policySync = await syncClientPolicies();
+  const policySync = await syncClientPolicies(accountId);
   if (!policySync.ok) {
     return NextResponse.json(
       { error: "Emergency claim recorded; VPN policy sync is pending." },
@@ -393,7 +393,7 @@ async function userAssignedPeer(accountId: string): Promise<string | Response> {
   return payload.account.peerId;
 }
 
-async function syncClientPolicies(): Promise<Response> {
+async function syncClientPolicies(accountId?: string): Promise<Response> {
   const baseUrl = process.env.AGENT_BASE_URL;
   const apiToken = process.env.AGENT_API_TOKEN;
   if (!baseUrl || !apiToken) {
@@ -504,6 +504,7 @@ async function syncClientPolicies(): Promise<Response> {
   const seenPeers = new Set<string>();
 
   for (const account of accountsPayload.accounts) {
+    if (accountId && account.id !== accountId) continue;
     if (account.peerId === null) continue;
     if (seenPeers.has(account.peerId)) {
       return NextResponse.json({ error: "A peer is assigned to multiple accounts." }, { status: 503 });
@@ -685,10 +686,10 @@ async function proxy(
     return NextResponse.json({ error: "Administrator access required." }, { status: 403 });
   }
   if (method === "POST" && segments.join("/") === "policies") {
-    if (session.role !== "admin") {
+    if (session.role !== "admin" && !session.accountId) {
       return NextResponse.json({ error: "Administrator access required." }, { status: 403 });
     }
-    return syncClientPolicies();
+    return syncClientPolicies(session.role === "user" ? session.accountId : undefined);
   }
   let upstreamSegments = segments;
   if (session.role === "user") {
