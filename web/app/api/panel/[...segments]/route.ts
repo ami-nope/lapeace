@@ -303,7 +303,24 @@ async function syncClientPolicies(): Promise<Response> {
       (account.dailyQuotaBytes === null ||
         (typeof account.dailyQuotaBytes === "number" &&
           Number.isSafeInteger(account.dailyQuotaBytes) &&
-          account.dailyQuotaBytes > 0))
+          account.dailyQuotaBytes > 0)) &&
+      "monthlyQuotaBytes" in account &&
+      (account.monthlyQuotaBytes === null ||
+        (typeof account.monthlyQuotaBytes === "number" &&
+          Number.isSafeInteger(account.monthlyQuotaBytes) &&
+          account.monthlyQuotaBytes > 0)) &&
+      "uploadLimitMbps" in account &&
+      (account.uploadLimitMbps === null ||
+        (typeof account.uploadLimitMbps === "number" &&
+          Number.isFinite(account.uploadLimitMbps) &&
+          account.uploadLimitMbps > 0 &&
+          account.uploadLimitMbps <= 10_000)) &&
+      "downloadLimitMbps" in account &&
+      (account.downloadLimitMbps === null ||
+        (typeof account.downloadLimitMbps === "number" &&
+          Number.isFinite(account.downloadLimitMbps) &&
+          account.downloadLimitMbps > 0 &&
+          account.downloadLimitMbps <= 10_000))
     )
   ) {
     return NextResponse.json({ error: "Account policy data is invalid." }, { status: 503 });
@@ -322,9 +339,15 @@ async function syncClientPolicies(): Promise<Response> {
   const policies: Array<{
     peerId: string;
     dailyQuotaBytes: number | null;
+    monthlyQuotaBytes: number | null;
+    uploadLimitBps: number | null;
+    downloadLimitBps: number | null;
     dailyBaselineUploadBytes: number;
     dailyBaselineDownloadBytes: number;
     dailyBaselineDate: string;
+    monthlyBaselineUploadBytes: number;
+    monthlyBaselineDownloadBytes: number;
+    monthlyBaselineDate: string;
   }> = [];
   const seenPeers = new Set<string>();
 
@@ -401,9 +424,19 @@ async function syncClientPolicies(): Promise<Response> {
     }
 
     const baselineDate = istDate(activeAssignment.assignedAt);
+    const currentMonth = istDate(snapshot.sampledAt).slice(0, 7);
+    const monthlyBaselineDate = baselineDate.slice(0, 7) === currentMonth
+      ? baselineDate
+      : `${currentMonth}-01`;
+    const monthlyBaselineIsAssignmentStart = baselineDate.slice(0, 7) === currentMonth;
+    const toBps = (value: number | null): number | null =>
+      value === null ? null : Math.round(value * 1_000_000);
     policies.push({
       peerId: account.peerId,
       dailyQuotaBytes: account.dailyQuotaBytes,
+      monthlyQuotaBytes: account.monthlyQuotaBytes,
+      uploadLimitBps: toBps(account.uploadLimitMbps),
+      downloadLimitBps: toBps(account.downloadLimitMbps),
       dailyBaselineUploadBytes:
         baselineDate === istDate(snapshot.sampledAt)
           ? activeAssignment.startUploadBytes
@@ -413,6 +446,13 @@ async function syncClientPolicies(): Promise<Response> {
           ? activeAssignment.startDownloadBytes
           : 0,
       dailyBaselineDate: baselineDate,
+      monthlyBaselineUploadBytes: monthlyBaselineIsAssignmentStart
+        ? activeAssignment.startUploadBytes
+        : 0,
+      monthlyBaselineDownloadBytes: monthlyBaselineIsAssignmentStart
+        ? activeAssignment.startDownloadBytes
+        : 0,
+      monthlyBaselineDate,
     });
   }
 

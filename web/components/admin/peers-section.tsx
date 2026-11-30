@@ -462,7 +462,11 @@ export function PeersSection() {
                         {peer.blockReasons?.length ? (
                           <div className="mt-1 text-[9px] leading-4 text-[#e2a095]">
                             INTERNET BLOCKED · {peer.blockReasons.map((reason) =>
-                              reason === "daily_quota" ? "DAILY QUOTA" : "MANUAL",
+                              reason === "manual"
+                                ? "MANUALLY BLOCKED"
+                                : reason === "daily_quota"
+                                  ? "DAILY QUOTA REACHED"
+                                  : "MONTHLY QUOTA REACHED",
                             ).join(" + ")}
                             {peer.blockedUntil
                               ? ` · UNTIL ${new Date(peer.blockedUntil).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" })} IST`

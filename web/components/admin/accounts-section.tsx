@@ -28,6 +28,7 @@ type AccountEditor = {
 export function AccountsSection() {
   const {
     accounts,
+    accountUsage,
     managedPeers,
     accountPeers,
     accountsError,
@@ -263,7 +264,7 @@ export function AccountsSection() {
                   <tr className="border-b border-[#26382b] text-[9px] text-[#718276]">
                     <th className="px-3 py-2 font-normal">ACCOUNT / NOTE</th>
                     <th className="px-3 py-2 font-normal">PEER</th>
-                    <th className="px-3 py-2 font-normal">DAILY / MONTHLY</th>
+                    <th className="px-3 py-2 font-normal">QUOTA / SPEED</th>
                     <th className="px-3 py-2 font-normal">STATE</th>
                     <th className="px-3 py-2 font-normal">CONTROL</th>
                   </tr>
@@ -292,8 +293,19 @@ export function AccountsSection() {
                             account.peerId.slice(0, 12)}
                         </td>
                         <td className="px-3 py-2 text-[#9caf9e]">
-                          {formatQuota(account.dailyQuotaBytes)} /{" "}
-                          {formatQuota(account.monthlyQuotaBytes)}
+                          <div>
+                            {formatQuota(account.dailyQuotaBytes)} /{" "}
+                            {formatQuota(account.monthlyQuotaBytes)}
+                          </div>
+                          <div className="mt-0.5 text-[9px] text-[#718276]">
+                            UP {account.uploadLimitMbps ?? "—"} / DOWN {account.downloadLimitMbps ?? "—"} Mbps
+                          </div>
+                          {accountUsage[account.id] && (
+                            <div className="mt-1 text-[9px] text-[#718276]">
+                              USED {formatQuota(accountUsage[account.id].todayBytes)} TODAY / {formatQuota(accountUsage[account.id].monthlyBytes)} MONTH
+                              {accountUsage[account.id].estimated ? " · ESTIMATED HISTORY" : ""}
+                            </div>
+                          )}
                         </td>
                         <td
                           className={
@@ -500,8 +512,8 @@ export function AccountsSection() {
                   />
                 </label>
                 <p className="text-[9px] text-[#718276]">
-                  Policy values remain advisory and do not enforce traffic,
-                  connections, or access windows.
+                  Quotas and speed caps are enforced by the VPS agent; connection
+                  limits and access windows remain advisory.
                 </p>
                 <Button disabled={busy} size="small" type="submit">
                   SAVE ACCOUNT
@@ -663,8 +675,9 @@ export function AccountsSection() {
               </div>
             </div>
             <p className="text-[9px] leading-4 text-[#718276]">
-              Quotas, speed caps, connection limits and time windows are
-              advisory only; they do not alter VPN access.
+              Daily/monthly quotas block internet forwarding without disconnecting
+              the tunnel. Speed caps are enforced per peer; connection limits and
+              access windows remain advisory.
             </p>
             <div aria-live="polite" className="min-h-4 text-[9px] text-[#d8a64e]">
               {displayedError || notice}

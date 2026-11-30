@@ -70,6 +70,8 @@ export type UserSummary = {
   dailyRemainingBytes: number | null;
   monthlyQuotaBytes: number | null;
   monthlyRemainingBytes: number | null;
+  estimated: boolean;
+  estimatedDays: string[];
 };
 
 export type PeerOption = {
@@ -84,7 +86,7 @@ export type ManagedPeer = {
   address: string;
   status: "active" | "paused";
   blocked?: boolean;
-  blockReasons?: string[];
+  blockReasons?: ("manual" | "daily_quota" | "monthly_quota")[];
   blockedUntil?: string | null;
   internetAccess?: "allowed" | "blocked";
 };
@@ -112,7 +114,7 @@ export function isManagedPeer(value: unknown): value is ManagedPeer {
     (!("blockReasons" in value) ||
       (Array.isArray(value.blockReasons) &&
         value.blockReasons.every((reason) =>
-          ["manual", "daily_quota"].includes(String(reason)),
+          ["manual", "daily_quota", "monthly_quota"].includes(String(reason)),
         ))) &&
     (!("blockedUntil" in value) ||
       value.blockedUntil === null ||

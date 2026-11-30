@@ -3,8 +3,8 @@
 A private AmneziaWG operations panel with one administrator and isolated,
 administrator-created user accounts. The Next.js app is the public-facing
 frontend/BFF; the FastAPI agent is intended to run behind HTTPS on the VPS. The
-agent reads the existing `lapeace-monitor` JSON output and does not keep a
-separate accounting file. Account records and the optional dynamic-IP registry
+monitor records actual AWG counter deltas in the JSON state file, while the
+agent keeps separate atomic policy state. Account records and the optional dynamic-IP registry
 use Cloudflare Durable Object persistent storage; neither uses Vercel memory or
 the function filesystem.
 
@@ -16,21 +16,24 @@ web/                  Next.js App Router, TypeScript, Tailwind and UI primitives
   components/         Terminal-style responsive interface
   lib/                Session signing, account types and shared UI utilities
   scripts/            Password hash helper
-agent/                Read-only FastAPI telemetry agent and tests
+agent/                FastAPI telemetry/policy agent, monitor, and tests
 cloudflare/           Dynamic SSH registry Worker and persistent Durable Object
 deploy/               Deployment templates and instructions
 ```
 
 ## Safety status
 
-The agent reads `MONITOR_STATE_FILE` (default
-`/opt/lapeace/data/usage.json`) and never writes to that file. It does not
-independently query AWG for dashboard telemetry. The Next.js BFF calculates
-account usage from assignment baselines and the agent's per-peer daily history.
+The monitor reads AWG counters and writes `MONITOR_STATE_FILE` (default
+`/opt/lapeace/data/usage.json`) atomically. The policy agent reads that actual
+counter history, synchronizes account policies, and asks the root-owned helper
+to enforce forwarding blocks and independent per-peer upload/download caps.
+The Next.js BFF calculates account usage from assignment baselines and the
+agent's per-peer daily history.
 Peer public keys are reduced to fingerprints/opaque IDs; endpoint and
 preshared-key fields are not returned. The AWG dump parser remains for isolated
 parser validation only. The agent does not modify AWG, WARP, routes, NAT,
-firewall rules, or traffic control.
+firewall rules, or traffic control outside the helper's managed policy chain
+and dedicated per-peer filters.
 
 Admin sign-in uses an environment-configured scrypt password hash. The admin
 can create, suspend, reactivate, update, and delete user accounts, each mapped
@@ -40,8 +43,9 @@ cannot access peer identifiers, the peer table, server totals, account
 management, or Dynamic SSH controls. Account credentials are hashed before
 persistent storage.
 Login attempts are rate-limited and account/admin events are retained for up to
-three days. Quotas, speeds, connection limits, and time windows are advisory
-display settings only; they do not enforce or change VPN access.
+three days. Daily/monthly quotas block client internet forwarding while keeping
+the tunnel configured, and upload/download limits are enforced independently
+per peer. Connection limits and access windows remain display settings.
 
 The Dynamic SSH Manager is a separate, opt-in feature. It detects the request
 address only from Cloudflare's `CF-Connecting-IP`, authenticates the existing
@@ -62,9 +66,8 @@ private keys are retained only in the permission-restricted agent state file
 and are returned only in that client's config/QR response. Revoke and
 regenerate requests are rejected while any account references the peer.
 Provision a replacement peer, reassign the account through the existing
-account editor, then revoke the old peer. Speed limits and daily-limit
-enforcement are not implemented. No feature is represented as operational
-until it has been tested against the actual VPS setup.
+account editor, then revoke the old peer. Production firewall behavior still
+requires separate inspection and verification on the target VPS.
 
 ## Local development
 
@@ -348,8 +351,8 @@ telemetry as **NOT VERIFIED**.
 
 ### Ubuntu VPS agent — local implementation, not deployed
 
-The telemetry adapter remains read-only against `lapeace-monitor` and
-`usage.json`. The API process is an unprivileged Unix-socket client; the
+The monitor owns actual counter collection and `usage.json`; the API process
+is an unprivileged Unix-socket client. The
 separate root-owned helper alone reads or atomically updates the authoritative
 AmneziaWG config, manages its root-owned client-key store, and applies runtime
 peer changes with fixed `awg` argument vectors. Peer operations never restart
@@ -361,7 +364,8 @@ directly to the public Internet.
 1. Verify the existing monitor JSON schema, path, atomic-write behavior, and
    `lapeace-monitor` service identity. Do not share private keys, preshared keys,
    tokens, or endpoint details in diagnostics.
-2. Keep the monitor JSON read-only. The VPS already has user `lapeace-agent`
+2. Keep the monitor JSON writable only by the monitor service and readable by
+   the agent. The VPS already has user `lapeace-agent`
    and primary group `lapeace`; verify them rather than creating duplicates.
    The helper also needs the `lapeace-agent` supplementary group for its
    socket. Create that group only if it is absent. Preserve the existing
@@ -396,7 +400,7 @@ directly to the public Internet.
 3. Install `agent/requirements.txt` in the same isolated virtual environment
    used by both services. Set `PANEL_API_TOKEN` to a random secret of at least
    32 bytes, `MONITOR_STATE_FILE=/opt/lapeace/data/usage.json`, and
-   `AWG_INTERFACE=awg0` in the agent environment. Do not configure AWG file
+   `AWG_INTERFACE=awg1` in the agent environment. Do not configure AWG file
    paths or endpoint settings in the unprivileged agent environment.
 4. Configure and install the privileged helper. Keep its environment file
    root-owned and mode `0600`; it contains the client endpoint and route/DNS
@@ -467,7 +471,7 @@ directly to the public Internet.
    JSON hash and modification time are unchanged after repeated reads.
 7. Verify provisioning, pause/resume, regeneration, revocation, rollback, and
    config/QR downloads on a non-production interface or approved maintenance
-   window before enabling these operations against `awg0`. Regeneration changes
+   window before enabling these operations against `awg1`. Regeneration changes
    the peer ID; first provision a replacement, reassign any account through the
    existing account editor, then revoke the old peer. The web proxy refuses
    revoke/regenerate when the account store reports that a peer is assigned.

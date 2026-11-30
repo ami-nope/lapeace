@@ -88,7 +88,7 @@ function AdminShellFrame({ children }: { children: ReactNode }) {
             <div className="flex items-center gap-2 text-[10px]">
               <Cable className="h-3.5 w-3.5 text-[#65d98a]" aria-hidden="true" />
               <span className="text-[#718276]">INTERFACE</span>
-              <span>awg0</span>
+               <span>{snapshot?.interface.name ?? "awg1"}</span>
               <span className="text-[#26382b]">|</span>
               <span className="text-[#718276]">HOST</span>
               <span>AMII-NODE</span>

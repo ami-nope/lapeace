@@ -19,11 +19,12 @@ import tempfile
 import threading
 from typing import Any, Callable, Iterator
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 
 COMMAND_TIMEOUT_SECONDS = 10
 HELPER_SOCKET_PATH = Path("/run/lapeace-awg/helper.sock")
-AWG_CONFIG_PATH = Path("/etc/amnezia/amneziawg/awg0.conf")
+AWG_CONFIG_PATH = Path("/etc/amnezia/amneziawg/awg1.conf")
 AWG_STATE_PATH = Path("/var/lib/lapeace-awg/clients.json")
 LEGACY_STATE_PATH = Path("/var/lib/lapeace-agent/awg-clients.json")
 AWG_EXECUTABLE = "/usr/bin/awg"
@@ -286,7 +287,9 @@ def _iso_now() -> str:
 
 
 POLICY_CHAIN = "LAPEACE_CLIENT_POLICY"
-BLOCK_REASONS = {"manual", "daily_quota"}
+BLOCK_REASONS = {"manual", "daily_quota", "monthly_quota"}
+POLICY_TC_PREF = "49100"
+IST = ZoneInfo("Asia/Kolkata")
 
 
 
@@ -462,6 +465,28 @@ class AWGPeerManager:
                 raise AWGProvisioningError("AWG client state contains an invalid quota expiry.")
             if "daily_quota" in reasons and not expiry:
                 raise AWGProvisioningError("Daily quota block is missing its expiry.")
+            monthly_month = record.get("monthlyQuotaBlockedMonth")
+            if monthly_month is not None and (
+                not isinstance(monthly_month, str)
+                or not re.fullmatch(r"^\d{4}-\d{2}$", monthly_month)
+            ):
+                raise AWGProvisioningError(
+                    "AWG client state contains an invalid monthly quota period."
+                )
+            if "monthly_quota" in reasons and not monthly_month:
+                raise AWGProvisioningError(
+                    "Monthly quota block is missing its calendar month."
+                )
+            for limit_name in ("uploadLimitBps", "downloadLimitBps"):
+                limit = record.get(limit_name)
+                if limit is not None and (
+                    isinstance(limit, bool)
+                    or not isinstance(limit, int)
+                    or limit < 1
+                ):
+                    raise AWGProvisioningError(
+                        "AWG client state contains an invalid bandwidth limit."
+                    )
             if str(address) in addresses:
                 raise AWGProvisioningError("AWG client state contains duplicate addresses.")
             addresses.add(str(address))
@@ -798,7 +823,7 @@ class AWGPeerManager:
             for client_id, record in state["clients"].items():
                 reasons = sorted(set(record.get("blockReasons", [])))
                 until = record.get("dailyQuotaBlockedUntil") if "daily_quota" in reasons else None
-                clients.append({
+                client = {
                     "clientId": client_id,
                     "label": record["label"],
                     "address": f"{record['address']}/32",
@@ -807,7 +832,11 @@ class AWGPeerManager:
                     "blockReasons": reasons,
                     "blockedUntil": until,
                     "internetAccess": "blocked" if reasons else "allowed",
-                })
+                }
+                if "uploadLimitBps" in record or "downloadLimitBps" in record:
+                    client["uploadLimitBps"] = record.get("uploadLimitBps")
+                    client["downloadLimitBps"] = record.get("downloadLimitBps")
+                clients.append(client)
             return sorted(
                 clients,
                 key=lambda client: ipaddress.ip_address(
@@ -829,6 +858,65 @@ class AWGPeerManager:
             raise AWGProvisioningError("Client firewall policy could not be applied.") from error
         if result.returncode != 0:
             raise AWGProvisioningError("Client firewall policy could not be applied.")
+
+    def _tc(self, *arguments: str, allow_failure: bool = False) -> None:
+        try:
+            result = subprocess.run(
+                ["tc", *arguments],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=COMMAND_TIMEOUT_SECONDS,
+                shell=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            if allow_failure:
+                return
+            raise AWGProvisioningError("Client bandwidth policy could not be applied.") from error
+        if result.returncode != 0 and not allow_failure:
+            raise AWGProvisioningError("Client bandwidth policy could not be applied.")
+
+    def _apply_policy_limits(self, state: dict[str, Any]) -> None:
+        """Apply per-peer caps without replacing an existing root qdisc.
+
+        A clsact qdisc leaves the interface's existing shaping hierarchy alone.
+        The two police filters are independent: ingress matches client upload
+        source addresses and egress matches client download destinations.  The
+        reserved preference is reconciled as a whole on every pass, so stale
+        limits disappear after an account change, restart, or peer removal.
+        """
+        self._tc("qdisc", "add", "dev", self.interface, "clsact", allow_failure=True)
+        for direction in ("ingress", "egress"):
+            self._tc(
+                "filter", "del", "dev", self.interface, direction,
+                "pref", POLICY_TC_PREF, allow_failure=True,
+            )
+        upload_handle = 1001
+        download_handle = 2001
+        for record in state["clients"].values():
+            if record.get("status") != "active":
+                continue
+            address = str(ipaddress.IPv4Address(record["address"]))
+            upload = record.get("uploadLimitBps")
+            if upload is not None:
+                self._tc(
+                    "filter", "replace", "dev", self.interface, "ingress",
+                    "protocol", "ip", "pref", POLICY_TC_PREF,
+                    "handle", str(upload_handle), "flower", "src_ip", address,
+                    "action", "police", "rate", f"{upload}bit",
+                    "burst", str(max(16_384, upload // 8)), "conform-exceed", "drop",
+                )
+                upload_handle += 1
+            download = record.get("downloadLimitBps")
+            if download is not None:
+                self._tc(
+                    "filter", "replace", "dev", self.interface, "egress",
+                    "protocol", "ip", "pref", POLICY_TC_PREF,
+                    "handle", str(download_handle), "flower", "dst_ip", address,
+                    "action", "police", "rate", f"{download}bit",
+                    "burst", str(max(16_384, download // 8)), "conform-exceed", "drop",
+                )
+                download_handle += 1
 
     def _apply_policy_firewall(self, state: dict[str, Any]) -> None:
         chain = subprocess.run(
@@ -884,12 +972,14 @@ class AWGPeerManager:
                     break
                 self._iptables("-D", "FORWARD", "-j", POLICY_CHAIN)
             self._iptables("-I", "FORWARD", "1", "-j", POLICY_CHAIN)
+        self._apply_policy_limits(state)
 
     def maintain_policy(self) -> None:
         with self._locked():
             state, state_bytes, state_stat = self._read_state()
             changed = False
             now = datetime.now(timezone.utc)
+            current_month = datetime.now(IST).strftime("%Y-%m")
             for record in state["clients"].values():
                 reasons = set(record.get("blockReasons", []))
                 until = record.get("dailyQuotaBlockedUntil")
@@ -905,6 +995,12 @@ class AWGPeerManager:
                         record["blockReasons"] = sorted(reasons)
                         record.pop("dailyQuotaBlockedUntil", None)
                         changed = True
+                monthly_month = record.get("monthlyQuotaBlockedMonth")
+                if "monthly_quota" in reasons and monthly_month != current_month:
+                    reasons.discard("monthly_quota")
+                    record["blockReasons"] = sorted(reasons)
+                    record.pop("monthlyQuotaBlockedMonth", None)
+                    changed = True
             if changed:
                 self._atomic_write(
                     self.state_path,
@@ -934,21 +1030,40 @@ class AWGPeerManager:
                 raise AWGProvisioningError("Daily quota block expiry is invalid.") from error
         if reason == "manual" and blocked_until is not None:
             raise AWGProvisioningError("Manual blocks cannot have an automatic expiry.")
+        if reason == "monthly_quota":
+            if blocked and (
+                not isinstance(blocked_until, str)
+                or not re.fullmatch(r"^\d{4}-\d{2}$", blocked_until)
+            ):
+                raise AWGProvisioningError(
+                    "Monthly quota blocks require a calendar month."
+                )
+            if not blocked:
+                blocked_until = None
 
         with self._locked():
-            state, _state_bytes, state_stat = self._read_state()
+            state, state_bytes, state_stat = self._read_state()
+            state_before = json.loads(json.dumps(state))
             record = self._client(client_id, state)
             reasons = set(record.get("blockReasons", []))
             current_blocked = reason in reasons
             current_expiry = record.get("dailyQuotaBlockedUntil")
+            current_period = record.get("monthlyQuotaBlockedMonth")
+            current_policy_value = (
+                current_expiry if reason == "daily_quota" else current_period
+            )
             if (
                 current_blocked == blocked
                 and (
-                    reason != "daily_quota"
+                    reason not in {"daily_quota", "monthly_quota"}
                     or not blocked
-                    or current_expiry == blocked_until
+                    or current_policy_value == blocked_until
                 )
-                and not (not blocked and current_expiry is not None)
+                and not (
+                    reason == "daily_quota"
+                    and not blocked
+                    and current_expiry is not None
+                )
             ):
                 return {
                     "clientId": client_id,
@@ -967,6 +1082,11 @@ class AWGPeerManager:
                     record["dailyQuotaBlockedUntil"] = blocked_until
                 else:
                     record.pop("dailyQuotaBlockedUntil", None)
+            elif reason == "monthly_quota":
+                if blocked:
+                    record["monthlyQuotaBlockedMonth"] = blocked_until
+                else:
+                    record.pop("monthlyQuotaBlockedMonth", None)
             record["updatedAt"] = _iso_now()
             self._atomic_write(
                 self.state_path,
@@ -974,12 +1094,27 @@ class AWGPeerManager:
                 mode=0o600,
                 previous_stat=state_stat,
             )
-            self._apply_policy_firewall(state)
+            try:
+                self._apply_policy_firewall(state)
+            except Exception:
+                try:
+                    self._restore_file(
+                        self.state_path,
+                        state_bytes,
+                        state_stat,
+                        mode=0o600,
+                    )
+                    self._apply_policy_firewall(state_before)
+                except Exception:
+                    logging.exception("Could not roll back client policy controls.")
+                raise
             return {
                 "clientId": client_id,
                 "blocked": bool(reasons),
                 "blockReasons": sorted(reasons),
-                "blockedUntil": record.get("dailyQuotaBlockedUntil"),
+                "blockedUntil": record.get("dailyQuotaBlockedUntil")
+                if "daily_quota" in reasons
+                else None,
                 "internetAccess": "blocked" if reasons else "allowed",
             }
 
@@ -990,6 +1125,64 @@ class AWGPeerManager:
         self, client_id: str, blocked: bool, blocked_until: str | None
     ) -> dict[str, Any]:
         return self.set_block_reason(client_id, "daily_quota", blocked, blocked_until)
+
+    def set_monthly_quota_block(
+        self, client_id: str, blocked: bool, blocked_month: str | None
+    ) -> dict[str, Any]:
+        return self.set_block_reason(client_id, "monthly_quota", blocked, blocked_month)
+
+    def set_limits(
+        self,
+        client_id: str,
+        upload_limit_bps: int | None,
+        download_limit_bps: int | None,
+    ) -> dict[str, Any]:
+        for value in (upload_limit_bps, download_limit_bps):
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < 1
+            ):
+                raise AWGProvisioningError("Bandwidth limits must be positive integers or null.")
+        with self._locked():
+            state, state_bytes, state_stat = self._read_state()
+            state_before = json.loads(json.dumps(state))
+            record = self._client(client_id, state)
+            if (
+                record.get("uploadLimitBps") == upload_limit_bps
+                and record.get("downloadLimitBps") == download_limit_bps
+            ):
+                return {
+                    "clientId": client_id,
+                    "uploadLimitBps": upload_limit_bps,
+                    "downloadLimitBps": download_limit_bps,
+                }
+            record["uploadLimitBps"] = upload_limit_bps
+            record["downloadLimitBps"] = download_limit_bps
+            record["updatedAt"] = _iso_now()
+            self._atomic_write(
+                self.state_path,
+                json.dumps(state, separators=(",", ":"), sort_keys=True).encode("utf-8"),
+                mode=0o600,
+                previous_stat=state_stat,
+            )
+            try:
+                self._apply_policy_firewall(state)
+            except Exception:
+                try:
+                    self._restore_file(
+                        self.state_path,
+                        state_bytes,
+                        state_stat,
+                        mode=0o600,
+                    )
+                    self._apply_policy_firewall(state_before)
+                except Exception:
+                    logging.exception("Could not roll back bandwidth controls.")
+                raise
+            return {
+                "clientId": client_id,
+                "uploadLimitBps": upload_limit_bps,
+                "downloadLimitBps": download_limit_bps,
+            }
 
     def _client(self, client_id: str, state: dict[str, Any]) -> dict[str, Any]:
         if not CLIENT_ID_PATTERN.fullmatch(client_id):
@@ -1135,6 +1328,13 @@ class AWGPeerManager:
                     if record.get("dailyQuotaBlockedUntil")
                     else {}
                 ),
+                **(
+                    {"monthlyQuotaBlockedMonth": record["monthlyQuotaBlockedMonth"]}
+                    if record.get("monthlyQuotaBlockedMonth")
+                    else {}
+                ),
+                "uploadLimitBps": record.get("uploadLimitBps"),
+                "downloadLimitBps": record.get("downloadLimitBps"),
             }
             if record["status"] == "active":
                 config_after = _append_peer(
@@ -1307,6 +1507,12 @@ def _dispatch(manager: AWGPeerManager, request: dict[str, Any]) -> Any:
         "block": {"operation", "clientId"},
         "unblock": {"operation", "clientId"},
         "set_quota_block": {"operation", "clientId", "blocked", "blockedUntil"},
+        "set_monthly_quota_block": {
+            "operation", "clientId", "blocked", "blockedMonth"
+        },
+        "set_limits": {
+            "operation", "clientId", "uploadLimitBps", "downloadLimitBps"
+        },
     }
     if not isinstance(operation, str) or operation not in fields:
         raise AWGProvisioningError("Unsupported helper operation.")
@@ -1348,6 +1554,27 @@ def _dispatch(manager: AWGPeerManager, request: dict[str, Any]) -> Any:
         if blocked_until is not None and not isinstance(blocked_until, str):
             raise AWGProvisioningError("Quota block expiry must be a timestamp or null.")
         return manager.set_daily_quota_block(client_id, blocked, blocked_until)
+    if operation == "set_monthly_quota_block":
+        blocked = request["blocked"]
+        blocked_month = request["blockedMonth"]
+        if not isinstance(blocked, bool):
+            raise AWGProvisioningError("Monthly quota block state must be a boolean.")
+        if blocked_month is not None and not isinstance(blocked_month, str):
+            raise AWGProvisioningError(
+                "Monthly quota block period must be a month or null."
+            )
+        return manager.set_monthly_quota_block(client_id, blocked, blocked_month)
+    if operation == "set_limits":
+        upload = request["uploadLimitBps"]
+        download = request["downloadLimitBps"]
+        for value in (upload, download):
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < 1
+            ):
+                raise AWGProvisioningError(
+                    "Bandwidth limits must be positive integers or null."
+                )
+        return manager.set_limits(client_id, upload, download)
     raise AWGProvisioningError("Unsupported helper operation.")
 
 
@@ -1510,11 +1737,15 @@ def main() -> None:
         raise SystemExit(
             "Legacy AWG state exists; migrate it to /var/lib/lapeace-awg/clients.json first."
         )
+    interface = os.environ.get("AWG_INTERFACE", "awg1")
+    config_path = Path(
+        os.environ.get("AWG_CONFIG_PATH", f"/etc/amnezia/amneziawg/{interface}.conf")
+    )
     try:
         manager = AWGPeerManager(
-            config_path=AWG_CONFIG_PATH,
+            config_path=config_path,
             state_path=AWG_STATE_PATH,
-            interface="awg0",
+            interface=interface,
             server_endpoint=os.environ.get("AWG_SERVER_ENDPOINT", ""),
             client_allowed_ips=os.environ.get(
                 "AWG_CLIENT_ALLOWED_IPS",

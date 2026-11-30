@@ -67,9 +67,17 @@ class AddPeerRequest(BaseModel):
 class ClientPolicy(BaseModel):
     peer_id: str = Field(alias="peerId", pattern=r"^[a-f0-9]{64}$")
     daily_quota_bytes: int | None = Field(default=None, alias="dailyQuotaBytes", ge=1)
+    monthly_quota_bytes: int | None = Field(default=None, alias="monthlyQuotaBytes", ge=1)
+    upload_limit_bps: int | None = Field(default=None, alias="uploadLimitBps", ge=1)
+    download_limit_bps: int | None = Field(default=None, alias="downloadLimitBps", ge=1)
     daily_baseline_upload_bytes: int = Field(default=0, alias="dailyBaselineUploadBytes", ge=0)
     daily_baseline_download_bytes: int = Field(default=0, alias="dailyBaselineDownloadBytes", ge=0)
     daily_baseline_date: str = Field(alias="dailyBaselineDate", pattern=r"^\d{4}-\d{2}-\d{2}$")
+    monthly_baseline_upload_bytes: int = Field(default=0, alias="monthlyBaselineUploadBytes", ge=0)
+    monthly_baseline_download_bytes: int = Field(default=0, alias="monthlyBaselineDownloadBytes", ge=0)
+    monthly_baseline_date: str = Field(
+        default="1970-01-01", alias="monthlyBaselineDate", pattern=r"^\d{4}-\d{2}-\d{2}$"
+    )
 
 
 class ClientPoliciesRequest(BaseModel):
@@ -78,7 +86,7 @@ class ClientPoliciesRequest(BaseModel):
 
 def settings() -> tuple[str, Path, str]:
     token = os.environ.get("PANEL_API_TOKEN", "")
-    interface = os.environ.get("AWG_INTERFACE", "awg0")
+    interface = os.environ.get("AWG_INTERFACE", "awg1")
     monitor_file = Path(
         os.environ.get("MONITOR_STATE_FILE", "/opt/lapeace/data/usage.json")
     )
@@ -112,6 +120,36 @@ def _read_policy_state() -> dict[str, Any]:
         or not isinstance(payload.get("policies"), list)
     ):
         raise RuntimeError("Client policy state has an invalid format.")
+    normalized: list[dict[str, Any]] = []
+    for raw in payload["policies"]:
+        if not isinstance(raw, dict):
+            raise RuntimeError("Client policy state contains an invalid policy.")
+        peer_id = raw.get("peerId")
+        if not isinstance(peer_id, str) or not re.fullmatch(r"[a-f0-9]{64}", peer_id):
+            raise RuntimeError("Client policy state contains an invalid peer identifier.")
+        for name in (
+            "dailyBaselineUploadBytes", "dailyBaselineDownloadBytes",
+            "monthlyBaselineUploadBytes", "monthlyBaselineDownloadBytes",
+        ):
+            value = raw.get(name, 0)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise RuntimeError("Client policy state contains an invalid baseline.")
+            raw[name] = value
+        for name in ("dailyQuotaBytes", "monthlyQuotaBytes", "uploadLimitBps", "downloadLimitBps"):
+            value = raw.get(name)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < 1
+            ):
+                raise RuntimeError("Client policy state contains an invalid policy value.")
+        for name in ("dailyBaselineDate", "monthlyBaselineDate"):
+            value = raw.get(name, raw.get("dailyBaselineDate"))
+            try:
+                date.fromisoformat(value)
+            except (TypeError, ValueError) as error:
+                raise RuntimeError("Client policy state contains an invalid date.") from error
+            raw[name] = value
+        normalized.append(raw)
+    payload["policies"] = normalized
     return payload
 
 
@@ -142,6 +180,52 @@ def _write_policy_state(policies: list[dict[str, Any]]) -> None:
             os.unlink(temporary)
 
 
+def _monthly_usage(peer: dict[str, Any], policy: dict[str, Any], today: date) -> int | None:
+    """Return actual current-month usage, or None when history is incomplete.
+
+    Quota enforcement deliberately refuses to infer a missing day.  The web
+    account view may estimate missing historical days for reporting, but this
+    path only consumes the monitor's actual daily counters.
+    """
+    history = {
+        entry["date"]: entry
+        for entry in peer.get("usageHistory", [])
+        if isinstance(entry, dict) and isinstance(entry.get("date"), str)
+    }
+    month_start = date(today.year, today.month, 1)
+    try:
+        baseline_date = date.fromisoformat(
+            policy.get("monthlyBaselineDate", "1970-01-01")
+        )
+    except (TypeError, ValueError):
+        return None
+    start = max(month_start, baseline_date)
+    total = 0
+    cursor = start
+    while cursor <= today:
+        key = cursor.isoformat()
+        entry = history.get(key)
+        if not entry:
+            return None
+        upload = entry.get("uploadBytes")
+        download = entry.get("downloadBytes")
+        if (
+            isinstance(upload, bool)
+            or not isinstance(upload, int)
+            or upload < 0
+            or isinstance(download, bool)
+            or not isinstance(download, int)
+            or download < 0
+        ):
+            return None
+        if cursor == baseline_date and baseline_date >= month_start:
+            upload = max(0, upload - policy.get("monthlyBaselineUploadBytes", 0))
+            download = max(0, download - policy.get("monthlyBaselineDownloadBytes", 0))
+        total += upload + download
+        cursor += timedelta(days=1)
+    return total
+
+
 async def quota_enforcement_loop() -> None:
     while True:
         try:
@@ -150,7 +234,7 @@ async def quota_enforcement_loop() -> None:
                 monitor_path = Path(
                     os.environ.get("MONITOR_STATE_FILE", "/opt/lapeace/data/usage.json")
                 )
-                interface = os.environ.get("AWG_INTERFACE", "awg0")
+                interface = os.environ.get("AWG_INTERFACE", "awg1")
                 document = _read_json(monitor_path)
                 snapshot = build_dashboard_snapshot(document, interface)
                 peers = {peer["id"]: peer for peer in snapshot["peers"]}
@@ -161,43 +245,57 @@ async def quota_enforcement_loop() -> None:
                 client = awg_peer_client()
                 for policy in policies:
                     peer_id = policy["peerId"]
-                    quota = policy.get("dailyQuotaBytes")
-                    if quota is None:
-                        try:
-                            client.set_quota_block(peer_id, False, None)
-                        except AWGClientNotFound:
-                            continue
-                        continue
-                    peer = peers.get(peer_id)
-                    if peer is None:
-                        continue
-                    if policy.get("dailyBaselineDate") == now.date().isoformat():
-                        upload = max(
-                            0,
-                            peer["dailyUploadBytes"]
-                            - policy.get("dailyBaselineUploadBytes", 0),
-                        )
-                        download = max(
-                            0,
-                            peer["dailyDownloadBytes"]
-                            - policy.get("dailyBaselineDownloadBytes", 0),
-                        )
-                    else:
-                        upload = peer["dailyUploadBytes"]
-                        download = peer["dailyDownloadBytes"]
-                    reached = upload + download >= quota
+                    daily_quota = policy.get("dailyQuotaBytes")
+                    monthly_quota = policy.get("monthlyQuotaBytes")
                     try:
-                        client.set_quota_block(
+                        client.set_limits(
                             peer_id,
-                            reached,
-                            next_midnight if reached else None,
+                            policy.get("uploadLimitBps"),
+                            policy.get("downloadLimitBps"),
                         )
+                        if daily_quota is None:
+                            client.set_quota_block(peer_id, False, None)
+                        if monthly_quota is None:
+                            client.set_monthly_quota_block(peer_id, False, None)
+                        peer = peers.get(peer_id)
+                        if peer is None:
+                            continue
+                        if daily_quota is not None:
+                            if policy.get("dailyBaselineDate") == now.date().isoformat():
+                                upload = max(
+                                    0,
+                                    peer["dailyUploadBytes"]
+                                    - policy.get("dailyBaselineUploadBytes", 0),
+                                )
+                                download = max(
+                                    0,
+                                    peer["dailyDownloadBytes"]
+                                    - policy.get("dailyBaselineDownloadBytes", 0),
+                                )
+                            else:
+                                upload = peer["dailyUploadBytes"]
+                                download = peer["dailyDownloadBytes"]
+                            daily_reached = upload + download >= daily_quota
+                            client.set_quota_block(
+                                peer_id,
+                                daily_reached,
+                                next_midnight if daily_reached else None,
+                            )
+                        if monthly_quota is not None:
+                            monthly_usage = _monthly_usage(peer, policy, now.date())
+                            if monthly_usage is not None:
+                                monthly_reached = monthly_usage >= monthly_quota
+                                client.set_monthly_quota_block(
+                                    peer_id,
+                                    monthly_reached,
+                                    now.strftime("%Y-%m") if monthly_reached else None,
+                                )
                     except AWGClientNotFound:
                         continue
         except asyncio.CancelledError:
             raise
         except Exception:
-            logging.exception("Daily quota enforcement cycle failed.")
+            logging.exception("Traffic policy enforcement cycle failed.")
         await asyncio.sleep(10)
 
 
@@ -476,6 +574,10 @@ def _peer_usage_history(
                 continue
             if not isinstance(public_key, str):
                 raise ValueError("Monitor daily usage contains an invalid peer key.")
+            if isinstance(usage, dict) and usage.get("estimated") is True:
+                raise ValueError(
+                    "Estimated monitor usage cannot be used for enforcement."
+                )
             fingerprint(public_key)
             upload, download = _usage_counts(usage)
             dates.add(day)
@@ -577,20 +679,33 @@ def events() -> list[dict[str, Any]]:
     dependencies=[Depends(authenticated)],
 )
 def add_client(payload: AddPeerRequest) -> dict[str, str]:
-    if any(
-        value is not None
-        for value in (
-            payload.daily_limit_bytes,
-            payload.upload_limit_bps,
-            payload.download_limit_bps,
-        )
-    ):
+    if payload.daily_limit_bytes is not None:
         raise HTTPException(
             status_code=400,
-            detail="Peer quotas and bandwidth enforcement are not implemented.",
+            detail="Configure daily quotas on the account assigned to this peer.",
         )
     try:
-        return awg_peer_client().create(payload.label)
+        client = awg_peer_client()
+        created = client.create(payload.label)
+        if payload.upload_limit_bps is not None or payload.download_limit_bps is not None:
+            if not hasattr(client, "set_limits"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Bandwidth enforcement is not implemented by this helper.",
+                )
+            try:
+                client.set_limits(
+                    created["clientId"],
+                    payload.upload_limit_bps,
+                    payload.download_limit_bps,
+                )
+            except Exception:
+                try:
+                    client.revoke(created["clientId"])
+                except Exception:
+                    logging.exception("Could not roll back peer after limit failure.")
+                raise
+        return created
     except AWGProvisioningError as error:
         raise _awg_http_error(error) from error
 
@@ -606,11 +721,26 @@ def sync_client_policies(payload: ClientPoliciesRequest) -> dict[str, Any]:
         _write_policy_state(policies)
         current_ids = set(peer_ids)
         client = awg_peer_client()
+        try:
+            for policy in policies:
+                try:
+                    client.set_limits(
+                        policy["peerId"],
+                        policy.get("uploadLimitBps"),
+                        policy.get("downloadLimitBps"),
+                    )
+                except AWGClientNotFound:
+                    continue
+        except AWGProvisioningError:
+            _write_policy_state(previous)
+            raise
         for old_policy in previous:
             old_peer_id = old_policy.get("peerId")
             if isinstance(old_peer_id, str) and old_peer_id not in current_ids:
                 try:
                     client.set_quota_block(old_peer_id, False, None)
+                    client.set_monthly_quota_block(old_peer_id, False, None)
+                    client.set_limits(old_peer_id, None, None)
                 except AWGClientNotFound:
                     pass
         return {"synced": len(policies)}

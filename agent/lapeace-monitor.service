@@ -1,0 +1,25 @@
+[Unit]
+Description=LaPeace AWG actual counter monitor
+After=network.target lapeace-awg.service
+
+[Service]
+Type=simple
+User=lapeace-agent
+Group=lapeace-agent
+Environment=AWG_INTERFACE=awg1
+Environment=MONITOR_STATE_FILE=/opt/lapeace/data/usage.json
+ExecStart=/opt/lapeace/agent-venv/bin/python /opt/lapeace/agent-app/monitor.py
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictSUIDSGID=true
+ReadWritePaths=/opt/lapeace/data
+
+[Install]
+WantedBy=multi-user.target

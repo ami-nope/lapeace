@@ -72,7 +72,7 @@ export function LoginForm() {
           <div className="mb-6 grid grid-cols-2 border border-[#26382b] bg-[#090d0a]">
             <div className="border-r border-[#26382b] px-3 py-2">
               <p className="mono-label">Host</p>
-              <p className="mt-1 text-[10px] text-[#c5d5c7]">amii-node / awg0</p>
+              <p className="mt-1 text-[10px] text-[#c5d5c7]">amii-node / awg1</p>
             </div>
             <div className="px-3 py-2">
               <p className="mono-label">Access</p>

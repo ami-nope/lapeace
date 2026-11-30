@@ -7,6 +7,7 @@ import stat
 import subprocess
 
 import pytest
+import awg_helper
 
 from awg_helper import (
     AWG_EXECUTABLE,
@@ -372,3 +373,53 @@ def test_expired_daily_quota_block_is_cleared_without_clearing_manual_block(tmp_
     assert client["blocked"] is True
     assert client["blockReasons"] == ["manual"]
     assert client["blockedUntil"] is None
+
+
+def test_monthly_quota_and_bandwidth_policies_are_independent_and_persistent(tmp_path):
+    manager = make_manager(tmp_path, FakeAWG())
+    created = manager.create("phone")
+    manager._apply_policy_firewall = lambda _state: None
+    client_id = created["clientId"]
+
+    manager.set_manual_block(client_id, True)
+    manager.set_monthly_quota_block(client_id, True, "2099-01")
+    manager.set_limits(client_id, 8_000_000, 2_000_000)
+
+    client = manager.list_clients()[0]
+    assert client["blockReasons"] == ["manual", "monthly_quota"]
+    assert client["uploadLimitBps"] == 8_000_000
+    assert client["downloadLimitBps"] == 2_000_000
+
+    manager.set_monthly_quota_block(client_id, False, None)
+    client = manager.list_clients()[0]
+    assert client["blockReasons"] == ["manual"]
+    assert client["uploadLimitBps"] == 8_000_000
+
+
+def test_bandwidth_filters_match_upload_and_download_without_replacing_root_qdisc(
+    tmp_path, monkeypatch
+):
+    manager = make_manager(tmp_path, FakeAWG())
+    created = manager.create("phone")
+    state = manager._read_state()[0]
+    state["clients"][created["clientId"]]["uploadLimitBps"] = 8_000_000
+    state["clients"][created["clientId"]]["downloadLimitBps"] = 2_000_000
+    calls = []
+
+    def run(arguments, **kwargs):
+        calls.append(arguments)
+        return subprocess.CompletedProcess(arguments, 0, "", "")
+
+    monkeypatch.setattr(awg_helper.subprocess, "run", run)
+    manager._apply_policy_limits(state)
+
+    assert ["tc", "qdisc", "add", "dev", "awg0", "clsact"] in calls
+    assert any(
+        "ingress" in call and "src_ip" in call and "8000000bit" in call
+        for call in calls
+    )
+    assert any(
+        "egress" in call and "dst_ip" in call and "2000000bit" in call
+        for call in calls
+    )
+    assert not any("root" in call for call in calls)

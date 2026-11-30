@@ -12,6 +12,7 @@ import {
 } from "react";
 import { useRouter } from "next/navigation";
 import type { AuditRecord, PortalAccount } from "@/lib/accounts";
+import type { AccountUsage } from "@/lib/usage-accounting";
 import { calculatePeerRates, type PeerRate } from "@/lib/peer-telemetry";
 import {
   isManagedPeer,
@@ -35,6 +36,7 @@ type AdminDashboardContextValue = {
   dynamicSsh: DynamicSSHData | null;
   peerRates: Record<string, PeerRate>;
   accounts: PortalAccount[];
+  accountUsage: Record<string, AccountUsage>;
   managedPeers: ManagedPeer[];
   audit: AuditResult | null;
   adminPeerMetadata: AdminPeerMetadata;
@@ -67,6 +69,7 @@ export function AdminDashboardProvider({ children }: { children: ReactNode }) {
   const [dynamicSsh, setDynamicSsh] = useState<DynamicSSHData | null>(null);
   const [peerRates, setPeerRates] = useState<Record<string, PeerRate>>({});
   const [accounts, setAccounts] = useState<PortalAccount[]>([]);
+  const [accountUsage, setAccountUsage] = useState<Record<string, AccountUsage>>({});
   const [managedPeers, setManagedPeers] = useState<ManagedPeer[]>([]);
   const [audit, setAudit] = useState<AuditResult | null>(null);
   const [adminPeerMetadata, setAdminPeerMetadata] =
@@ -161,6 +164,22 @@ export function AdminDashboardProvider({ children }: { children: ReactNode }) {
         accounts: PortalAccount[];
       };
       setAccounts(accountResult.accounts);
+      const usageEntries = await Promise.all(
+        accountResult.accounts.map(async (account) => {
+          try {
+            const response = await fetch(`/api/accounts/${account.id}/usage`, {
+              cache: "no-store",
+            });
+            if (!response.ok) return null;
+            return [account.id, (await response.json()) as AccountUsage] as const;
+          } catch {
+            return null;
+          }
+        }),
+      );
+      setAccountUsage(
+        Object.fromEntries(usageEntries.filter((entry): entry is readonly [string, AccountUsage] => entry !== null)),
+      );
       const accountsByPeerId: Record<string, string[]> = {};
       for (const account of accountResult.accounts) {
         accountsByPeerId[account.peerId] ??= [];
@@ -347,6 +366,7 @@ export function AdminDashboardProvider({ children }: { children: ReactNode }) {
       dynamicSsh,
       peerRates,
       accounts,
+      accountUsage,
       managedPeers,
       audit,
       adminPeerMetadata,
@@ -373,6 +393,7 @@ export function AdminDashboardProvider({ children }: { children: ReactNode }) {
       dynamicSsh,
       peerRates,
       accounts,
+      accountUsage,
       managedPeers,
       audit,
       adminPeerMetadata,

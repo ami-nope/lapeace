@@ -204,3 +204,19 @@ test("accounts assigned different peers receive independent totals", () => {
   assert.equal(first.todayBytes, 120);
   assert.equal(second.todayBytes, 800);
 });
+
+test("missing historical days use a clearly marked seven-day display estimate", () => {
+  const result = usage(
+    [assignment("peer-a", "2026-11-25T06:30:00.000Z", 0, 0)],
+    [peer("peer-a", 30, 20, [
+      { date: "2026-11-25", uploadBytes: 100, downloadBytes: 50 },
+      { date: "2026-11-27", uploadBytes: 30, downloadBytes: 20 },
+    ])],
+    "2026-11-27T10:00:00.000Z",
+    "2026-11-25",
+    "2026-11-27",
+  );
+  assert.equal(result.monthlyBytes, 350);
+  assert.equal(result.estimated, true);
+  assert.deepEqual(result.estimatedDays, ["2026-11-26"]);
+});

@@ -21,6 +21,7 @@ export type PeerUsageDay = {
   date: string;
   uploadBytes: number;
   downloadBytes: number;
+  estimated?: boolean;
 };
 
 export type UsagePeer = {
@@ -52,6 +53,8 @@ export type AccountUsage = {
   dailyRemainingBytes: number | null;
   monthlyQuotaBytes: number | null;
   monthlyRemainingBytes: number | null;
+  estimated: boolean;
+  estimatedDays: string[];
   uploadBps: number;
   downloadBps: number;
 };
@@ -141,7 +144,8 @@ function isUsagePeer(value: unknown): value is UsagePeer {
       "uploadBytes" in entry &&
       isNonNegativeSafeInteger(entry.uploadBytes) &&
       "downloadBytes" in entry &&
-      isNonNegativeSafeInteger(entry.downloadBytes),
+      isNonNegativeSafeInteger(entry.downloadBytes) &&
+      (!('estimated' in entry) || typeof entry.estimated === "boolean"),
   );
 }
 
@@ -277,6 +281,7 @@ export function calculateAccountUsage({
   const peerMap = new Map(snapshot.peers.map((peer) => [peer.id, peer]));
   const todayTotals = { upload: 0, download: 0 };
   const monthTotals = { upload: 0, download: 0 };
+  const estimatedDays = new Set<string>();
 
   for (const assignment of assignments) {
     const startDate = istDate(assignment.assignedAt);
@@ -335,8 +340,25 @@ export function calculateAccountUsage({
           uploadTotal = history.uploadBytes;
           downloadTotal = history.downloadBytes;
         } else if (peer) {
-          uploadTotal = 0;
-          downloadTotal = 0;
+          const previousActual = [...historyByDate.entries()]
+            .filter(([date, entry]) => date < day && entry.estimated !== true)
+            .sort(([left], [right]) => left.localeCompare(right))
+            .slice(-7)
+            .map(([, entry]) => entry);
+          if (previousActual.length === 0) {
+            throw new UsageTelemetryUnavailableError(
+              "Historical peer telemetry is unavailable for estimation.",
+            );
+          }
+          uploadTotal = Math.floor(
+            previousActual.reduce((total, entry) => total + entry.uploadBytes, 0) /
+              previousActual.length,
+          );
+          downloadTotal = Math.floor(
+            previousActual.reduce((total, entry) => total + entry.downloadBytes, 0) /
+              previousActual.length,
+          );
+          estimatedDays.add(day);
         }
       }
       if (uploadTotal === null || downloadTotal === null) {
@@ -376,6 +398,8 @@ export function calculateAccountUsage({
       monthlyQuotaBytes === null
         ? null
         : Math.max(0, monthlyQuotaBytes - monthlyBytes),
+    estimated: estimatedDays.size > 0,
+    estimatedDays: [...estimatedDays].sort(),
     uploadBps:
       assignments.reduce((total, assignment) => {
         const peer = peerMap.get(assignment.peerId);

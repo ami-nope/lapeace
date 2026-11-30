@@ -107,7 +107,27 @@ class AWGPeerClient:
                 and CLIENT_ID_PATTERN.fullmatch(client["clientId"])
                 and isinstance(client.get("label"), str)
                 and isinstance(client.get("address"), str)
-                and isinstance(client.get("status"), str)
+                and client.get("status") in {"active", "paused"}
+                and (
+                    "blockReasons" not in client
+                    or (
+                        isinstance(client["blockReasons"], list)
+                        and all(
+                            isinstance(reason, str)
+                            and reason in {"manual", "daily_quota", "monthly_quota"}
+                            for reason in client["blockReasons"]
+                        )
+                    )
+                )
+                and all(
+                    client.get(name) is None
+                    or (
+                        isinstance(client.get(name), int)
+                        and not isinstance(client.get(name), bool)
+                        and client.get(name) > 0
+                    )
+                    for name in ("uploadLimitBps", "downloadLimitBps")
+                )
                 and not ({"privateKey", "publicKey"} & client.keys())
                 for client in result
             )
@@ -138,6 +158,43 @@ class AWGPeerClient:
             clientId=client_id,
             blocked=blocked,
             blockedUntil=blocked_until,
+        )
+
+    def set_monthly_quota_block(
+        self, client_id: str, blocked: bool, blocked_month: str | None
+    ) -> dict[str, Any]:
+        self._validate_client_id(client_id)
+        if not isinstance(blocked, bool):
+            raise AWGProvisioningError("Monthly quota block state must be a boolean.")
+        if blocked and (
+            not isinstance(blocked_month, str)
+            or not re.fullmatch(r"^\d{4}-\d{2}$", blocked_month)
+        ):
+            raise AWGProvisioningError("Monthly quota block requires a calendar month.")
+        if not blocked:
+            blocked_month = None
+        return self._request(
+            "set_monthly_quota_block",
+            clientId=client_id,
+            blocked=blocked,
+            blockedMonth=blocked_month,
+        )
+
+    def set_limits(
+        self,
+        client_id: str,
+        upload_limit_bps: int | None,
+        download_limit_bps: int | None,
+    ) -> dict[str, Any]:
+        self._validate_client_id(client_id)
+        for value in (upload_limit_bps, download_limit_bps):
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
+                raise AWGProvisioningError("Bandwidth limits must be positive integers or null.")
+        return self._request(
+            "set_limits",
+            clientId=client_id,
+            uploadLimitBps=upload_limit_bps,
+            downloadLimitBps=download_limit_bps,
         )
 
     def pause(self, client_id: str) -> dict[str, str]:

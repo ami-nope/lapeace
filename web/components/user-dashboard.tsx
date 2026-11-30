@@ -220,8 +220,9 @@ export function UserDashboard() {
             </div>
           </div>
           <p className="mt-3 text-[9px] text-[#718276]">
-            Usage and limits are informational; this portal does not throttle or
-            disconnect your VPN.
+            {userSummary?.estimated
+              ? `Some historical days are estimated for display (${userSummary.estimatedDays.join(", ")}); enforcement uses observed counters only.`
+              : "Usage is based on observed VPN counters. Quota restrictions keep the tunnel connected while blocking internet forwarding."}
           </p>
           <p className="mt-2 text-[9px] text-[#718276]">
             LAST TELEMETRY SAMPLE{" "}
